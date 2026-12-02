@@ -371,6 +371,20 @@ collapse = 1 − V_collapsed / V_cavity; E of `fit_final` (ρ̄ 250); r not give
 - **q0 1.2 (≈ 12 mmHg at E 1.36 kPa):** Neo-Hookean *does* converge (the clamp and the isochoric term hold it), but at **6.6 % of the volume, J min 0.005, 91 % of the volume below the tissue fraction**: unphysical. With the barrier (φ 0.15): **20.8 %**, J min 0.159, 91 % of the volume in the barrier zone, 70 Newton iterations; tangent with the barrier active vs FD 5e-7.
 - So at surgical pressures the final volume is set by φ (here 1.39 φ), not by E: what the barrier is for. Server checks (Phase C) pending.
 
+### 5l. Collapse position: turned while collapsing vs turned inflated (2026-12-02, branch `exp/live-surgery-simulation`)
+
+A new patient from the 3D Slicer extension (left lung, inflated 3071 mL, 927 nodes / 3932 tets, hilum on the inflated lung), collapse 50 %, E 783 Pa from the rule, ν 0.30. Supine, prone and lateral (healthy side down: `right_lateral`) from the extension (torch, turned while collapsing: `turn: "collapsing"`); the same problem with the numpy test core for the turned-inflated runs (the numpy core reproduces the extension's supine and lateral runs to 1e-14 mm, the prone one to 0.1 mm: a different number of volume-search solves). Mean displacement of the 414 free surface nodes, LPS [mm] (x + = left, y + = posterior, z + = superior):
+
+| Run | x | y | z | |
+|---|---|---|---|---|
+| supine | −1.6 | **+21.0** | 6.3 | sags posteriorly |
+| prone, turned while collapsing | 2.0 | **−50.2** | 6.7 | anterior, 2.4 × the supine sag: body force 2γ along −y |
+| prone, turned inflated | −2.9 | **−17.1** | 5.9 | anterior, the supine sag mirrored |
+| lateral, turned while collapsing | **−14.7** | **−9.4** | 1.5 | right **and anterior**: body force γ(−x − y), 45° between lateral and prone |
+| lateral, turned inflated | **−12.8** | 1.7 | 3.3 | right only (towards the mediastinum) |
+
+Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. The user's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (user, 2026-12-02): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
+
 ## 6. Wall and tangential support
 
 **Medians over 14 patients** (patient_2 excluded from the wall runs):

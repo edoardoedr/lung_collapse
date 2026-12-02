@@ -16,7 +16,7 @@ pressure on the surface / E  =  q0  +  γ (h − h_mean),      γ = density · g
 | CT density | `physics.ct_density` | the same measured on the CT, report only: E and p0 also given rescaled to it |
 | emphysema | `physics.emphysema`, `physics.ct_emphysema` | yes / no, your reading of the CT; and its volume, LAA%−950 [%] from the CT (used by the barrier when yes) |
 | compression limit | `physics.barrier` | the lung cannot lose more volume than its air that can leave: J ≥ φ = tissue + trapped emphysematous air (from the CT); `null` = none. Needed for surgical pressures (12 mmHg) |
-| position | `physics.gravity` | patient position in the inflated CT and during the collapse (sets "up": h) |
+| position | `physics.gravity` | patient position in the inflated CT and during the collapse (sets "up": h); a different collapse position (lateral, prone) = the patient turned with the lung inflated, then collapsed (`turn`, METHODOLOGY.md 3.3) |
 | q0 | `physics.collapse` | uniform pressure / E: it sets how much the lung collapses. Given as `q0`, as `p0_Pa`, or as the `volume_ratio` to reach |
 | wall | `fem_setup.wall`, `physics.wall` | the chest cavity the lung may not leave |
 
@@ -97,7 +97,7 @@ python main_predict.py --config configs/karl04.json --collapse 50 --from-fit fit
 python main_predict.py --config configs/karl04.json --p0 330 --E 1300 --run p330     # pressure given
 python main_predict.py --estimate --collapse 50                                      # the rules' estimate only
 
-# patient on the left side during the collapse
+# patient on the left side during the collapse (turned with the lung inflated, then collapsed)
 python main_predict.py --config configs/karl04.json --collapse 50 --params calibration/E_fitE.json \
     --set 'physics.gravity={"reference": "supine", "collapse": "left_lateral"}' --run half_lateral
 ```

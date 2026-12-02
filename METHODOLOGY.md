@@ -77,6 +77,14 @@ $$
 
 The resultant of the two terms is $\bar\rho g V e_B$, the weight along the collapse position, whatever $e_A$ is; for $e_A = e_B$ the body force vanishes. Named positions: supine $e = +y$, prone $-y$, left lateral decubitus $+x$, right lateral decubitus $-x$.
 
+**When the patient is turned** (`physics.gravity.turn`, 2026-12-02). The load above describes a lung that leaves its supine equilibrium and is turned *while* it collapses: the change of position (a load with zero resultant, but distributed differently over the surface and the volume) deforms the lung freely, since the wall only stops it from leaving the cavity. Its body force $\bar\rho g (e_B - e_A)$ is not along $e_B$: from a supine CT to a lateral decubitus it points 45° between lateral and anterior, so the lateral collapse moves the lung anteriorly as well, and the prone one twice as far as the supine one sags (analysis/results.md 5l). In the operating room the patient is turned **with the lungs inflated and the pleura intact**: the lung keeps filling its cavity and the pleural gradient re-aligns with the new vertical; only then is the lung isolated and collapses. This is the default, `turn: "inflated"`: the load is that of section 3.2 with $e_A$ replaced by $e_B$ (the gradient of the operating position is released, no body force),
+
+$$
+\Delta p(X) = p_0 + \bar\rho g \left(h_B(X) - \bar h_B\right), \qquad h_B = -e_B \cdot X .
+$$
+
+The approximation is the inflated shape: the lung turned with the pleura intact is taken to have the shape of the supine CT (the shift of the mediastinum and the diaphragm with the position is not modelled). `turn: "collapsing"` is the load of the first paragraph (the model before 2026-12-02). For $e_A = e_B$ (supine → supine, the calibration) the two are the same load.
+
 ### 3.4 Kinematics and material
 
 With $x = X + u(X)$ the deformed position, $F = I + \nabla u$ the deformation gradient and $J = \det F$, the lung parenchyma is a homogeneous, isotropic, compressible Neo-Hookean solid with strain energy

@@ -26,6 +26,12 @@ SPACES = ("LPS", "RAS")
 POSITIONS = {"supine": (0.0, 1.0, 0.0), "prone": (0.0, -1.0, 0.0),
              "left_lateral": (1.0, 0.0, 0.0), "right_lateral": (-1.0, 0.0, 0.0)}
 AXES = ("ap", "si", "ml")
+# physics.gravity.turn: when the patient is moved from the position of the CT (reference) to that of the
+# collapse (METHODOLOGY.md 3.3). Matters only when the two positions differ.
+TURNS = {"inflated": "turned with the lung inflated and the pleura intact, then collapsed: the gradient of the "
+                     "collapse position is released, no body force (the operating room)",
+         "collapsing": "turned while collapsing: the gradient of the CT position is released, plus the body force "
+                       "gamma (e_collapse - e_reference) (before 2026-12-02)"}
 
 
 # ------------------------------------------------------------------------------------------------
@@ -182,7 +188,8 @@ class PhysicsConfig:
     barrier: dict | None = None        # compression limit (METHODOLOGY.md 3.4.1): {phi, stiffness, onset, ...}
     E_rule: dict | None = None         # E from the collapse % (E_Pa {"rule": "collapse"}): {a, b, collapse_percent}
     gravity: dict | None = None        # None = no gravity term, else {"reference": e_A, "collapse": e_B,
-                                       # "names": (..)}: unit vectors of gravity in LPS
+                                       # "names": (..), "turn": .., "gradient": e_G}: unit vectors of gravity
+                                       # in LPS; e_G = the direction of the released pleural gradient (TURNS)
     q0: Param | None = None            # uniform p/E (the released recoil pressure / E)
     p0_Pa: float | None = None         # ... or given in Pa (q0 = p0 / E), forward only
     volume_ratio: float | None = None  # ... or found so that V_collapsed / V_inflated is this, forward only
@@ -343,12 +350,19 @@ def _physics(raw):
     if g is not None:
         if not isinstance(g, dict):
             g = dict(reference=g, collapse=g)
-        g = _clean(g, "physics.gravity", ("reference", "collapse"))
+        g = _clean(g, "physics.gravity", ("reference", "collapse", "turn"))
         if "reference" not in g:
             raise ValueError("physics.gravity: needs reference (the position of the inflated CT)")
         eA, nA = _position("physics.gravity.reference", g["reference"])
         eB, nB = _position("physics.gravity.collapse", g.get("collapse", g["reference"]))
-        p.gravity = dict(reference=eA, collapse=eB, names=(nA, nB))
+        turn = g.get("turn", "inflated")
+        if turn not in TURNS:
+            raise ValueError("physics.gravity.turn: %s" % " | ".join('"%s" (%s)' % kv for kv in TURNS.items()))
+        # the pleural gradient released by the collapse: along the collapse position when the patient was
+        # turned with the lung inflated (no body force), else along the reference one (+ body force).
+        # Same position (supine -> supine): both are the same load.
+        p.gravity = dict(reference=eA, collapse=eB, names=(nA, nB), turn=turn,
+                         gradient=eB if turn == "inflated" else eA)
     c = _clean(raw.get("collapse", {"q0": {"fit": True, "init": 0.3}}), "physics.collapse",
                ("q0", "p0_Pa", "volume_ratio"))
     if len(c) != 1:
@@ -386,7 +400,7 @@ def _physics(raw):
     if p.E_Pa.fit and p.gravity is None:
         raise ValueError("physics.E_Pa cannot be fitted without gravity: shapes fix only p / E, and E enters "
                          "through the gravity gradient")
-    if p.gravity is not None and "ap" in p.gradient_axes and abs(p.gravity["reference"][1]) > 0.99:
+    if p.gravity is not None and "ap" in p.gradient_axes and abs(p.gravity["gradient"][1]) > 0.99:
         raise ValueError("physics.perturbation.gradient 'ap' is the gravity axis of this position: fit "
                          "physics.E_Pa instead, or set gravity to null for a free ap slope")
     return p
