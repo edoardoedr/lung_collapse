@@ -6,16 +6,20 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 ## Server runs
 
-- [ ] **Copy the CTs to the server** (2026-11-19): each `Input_CT/<p>.nii[.gz]` into the patient's `data_dir` (the configs' `inputs.ct`), and check that the contralateral lobe files (`inputs.contralateral`) are there; then `--steps ct` once per patient (writes `output_dir/ct/ct_values.json`, the configs no longer carry `ct_density` / `ct_emphysema`). Needs SimpleITK (or itk) in `lungfem`.
-- [ ] **Compression barrier and emphysema** (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k; commands given 2026-11-19):
-  - C1: the cohort `fit_final` with `physics.barrier={"phi": "ct"}` (`run_name=fit_barrier`): ASSD within 0.1 mm of `fit_final`; patient_2 is inside the barrier zone (φ 0.114, observed 0.138) and may change.
+**Campaign v3 (decided 2026-12-02): recalibrate from scratch** in a new output tree `FEM_v3_{HD,CZ}/<p>` (the configs' `output_dir`), with the Netgen setups made by the pipeline, the hilum on the inflated lung (`hilum.lung: "inflated"`, as the prediction) and the compression barrier in the model (`physics.barrier: {"phi": "ct"}`, user: part of the calibration, not a separate run). `FEM_v2` stays as the reference of the old calibration (gmsh / collapsed hilum, no barrier). It replaces the old to-dos: `init_output_dir.py`, copying the `FEM_v2_netgen_*` setups, the refit with the inflated hilum, C1, and the check of `geometry` + `fem_setup` in a fresh folder.
+
+- [x] `ct` step on the Mac (env `lungct`, 2026-12-02; the CTs, 3.5 GB, stay on the Mac): `results/FEM_v3/<p>/ct/ct_values.json`, same values as `analysis/ct_density.csv`; φ 0.09–0.52; the observed volume ratio is above φ by ≥ 0.15 on all but patient_2 (0.138 vs φ 0.114). Packed for the server in `results/FEM_v3/ct_values_FEM_v3.tar.gz`.
+- [ ] V0: upload the archive to `/home/jovyan/Dataset_Lungs/` and `tar -xzf ct_values_FEM_v3.tar.gz`; `git pull` of the repository.
+- [ ] V1 setup: `JOBS=4 bash scripts/run_all.sh -- --steps check_inputs geometry hilum fem_setup` (not `ct`: no CT on the server). Check the hilum warnings (karl17 ring 76 mm, karl20 veins ring: results 7e) and the Netgen node counts against `FEM_v2_netgen_*`.
+- [ ] V2 calibration: `python main_calibrate.py --configs configs/*.json --fit E --fit-run fitE --jobs 4 --out calibration/E_v3.json` (fits → rule → leave-one-out `loo`). Compare with `E_netgen.json` / `loo_netgen` (results 7d): rule, patients at the bounds, LOO − fit. patient_2 may change (barrier zone).
+- [ ] V3 tables: `python scripts/summarize_runs.py /home/jovyan/Dataset_Lungs/{HD_dataset/FEM_v3_HD,CZ_dataset/FEM_v3_CZ} --runs fitE loo --out analysis/runs_v3.csv`; the result in analysis/results.md.
+- [ ] V4 (optional, separates the two changes): the same without the barrier, `--set physics.barrier=null --fit-run fitE_nobar --loo-run loo_nobar --out calibration/E_v3_nobar.json`.
+- [ ] Then (user): make `E_v3.json` the default (`--collect --make-default`, new package version). **Since the rule is calibrated with the barrier, the prediction must use it too**: `predict_default.json` gets the barrier, so a prediction needs the CT values (density, emphysema yes / no + LAA%) — the Slicer extension must provide them.
+- [ ] Compression barrier, after V2 (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k):
   - C2: the model's collapsed density ρ̄₀ / J by antero-posterior thirds against the CT (results 5e: posterior / anterior 1.1–2.4).
   - C3: surgery, `physics.collapse={"p0_Pa": 1600}` (12 mmHg) with the barrier, supine and lateral decubitus (operated side up), E 0.7 / 1.2 / 2 kPa, on karl06, karl04, karl08, patient_2: convergence, final volume against φ, shape against E. If the shape hardly depends on E, the pressure-driven mode uses one E (~1.2 kPa).
   - C4: karl08, karl17 with `physics.emphysema=false`: how much the trapped air changes the final volume.
-- [ ] Make `FEM_v2_{HD,CZ}/<p>/fem/setup/` the Netgen setups (copy from `FEM_v2_netgen_*` or rerun `fem_setup`), after `scripts/init_output_dir.py --configs configs/*.json --apply` if not done.
-- [ ] Recompute the rules file from the server summaries: `python main_calibrate.py --configs configs/*.json --fit E --fit-run fitE_netgen --skip-fit --no-loo --out calibration/E_netgen.json --make-default`; the E rule should stay 3.5380, −0.012883 and the q0 rule match the Mac one within rounding; commit `rules.json`.
-- [ ] Cohort fits and leave-one-out with the hilum computed on the inflated lung (`--set hilum.lung=inflated`, separate output folder), as the prediction does: if the rule changes, it becomes the built-in one (locally the hilum moves 0–3.6 mm on 14 / 16, 39 mm on karl17, 12 mm on karl20: results 7e).
-- [ ] Checks of the entry points not yet run on the server: `main_calibrate.py ... --skip-fit` against the earlier leave-one-out table; `main_predict.py --collapse` on a config with `inputs.collapsed: null` in a fresh `output_dir`; the regions fit with the new code; `geometry` + `fem_setup` in a fresh `output_dir` against the existing files.
+- [ ] Checks of the entry points not yet run on the server: `main_predict.py --collapse` on a config with `inputs.collapsed: null` in a fresh `output_dir`; the regions fit with the new code.
 
 ## Data
 

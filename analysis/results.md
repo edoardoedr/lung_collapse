@@ -8,8 +8,14 @@ ASSD = mean of fitted → target and target → fitted surface distance, free po
 
 ## 1. Status
 
-- 16 patients, 15 with results. karl19 stops in `registration` (method none) at `surface_mesh.clean_surface` of `lung_right.vtk`: "triangulation left non-triangle cells".
-- Runs (hilum-only clamp, no registration):
+**Current reference (updated 2026-12-02; nothing run since 2026-11-19):**
+
+- 16 patients, all with results (karl19 set up since the `as_triangles` fix, 5g).
+- Fits: `fitE_netgen` (q0 and E, ν 0.30, gravity supine, smooth-field wall, Netgen setups, hilum on the collapsed lung; 7d), same results as `fit_final` (gmsh setups, 5g) within mesh effects. 13 patients with E inside the bounds; karl10, karl18, karl23 at a bound (9).
+- Rule and leave-one-out: `calibration/E_netgen.json` (log₁₀ E = 3.5380 − 0.012883 × collapse %), run `loo_netgen`: ASSD leave-one-out median 6.45 mm, +0.09 mm over the fit (7d). It is the built-in rule (`eurelaps_lung/data/rules.json`), q0 rule in 7f.
+- Not run yet (NEXT.md): the calibration with the hilum on the inflated lung (as the prediction does, 7e), the compression barrier on the cohort (5k), the `ct` step on the server.
+
+**Runs of the code before the 2026-11-16 rewrite** (hilum-only clamp, no registration; then karl19 stopped at `surface_mesh.clean_surface`, since fixed):
 
 | Run | Loss | Wall | `support_k` | Patients | Notes |
 |---|---|---|---|---|---|

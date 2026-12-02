@@ -1,7 +1,7 @@
 {
   "patient": "patient_2",
   "data_dir": "/home/jovyan/Dataset_Lungs/CZ_dataset/vtk_surfaces_CZ/patient_2",
-  "output_dir": "/home/jovyan/Dataset_Lungs/CZ_dataset/FEM_v2_CZ/patient_2",
+  "output_dir": "/home/jovyan/Dataset_Lungs/CZ_dataset/FEM_v3_CZ/patient_2",
   "steps": [
     "ct",
     "check_inputs",
@@ -54,7 +54,7 @@
     "collapsed_output": "lung_collapsed_mesh.vtp"
   },
   "hilum": {
-    "lung": "collapsed",
+    "lung": "inflated",
     "output": "hilum_anchor.mrk.json",
     "max_ring_distance_mm": 50.0
   },
@@ -111,7 +111,10 @@
       "stiffness": 20.0,
       "eps": 0.5
     },
-    "perturbation": null
+    "perturbation": null,
+    "barrier": {
+      "phi": "ct"
+    }
   },
   "solver": {
     "_comment": "core: torch | warp | getfem (validation); the rest are the core's options (eurelaps_lung/fem/solvers/nodal.py)",

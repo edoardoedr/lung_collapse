@@ -109,7 +109,7 @@ Writes `fem/setup/problem.npz`, read by the `collapse` and `fit` steps. Rerun it
 
 For a `fem_setup` output made before the wall field existed: `python scripts/add_wall_field.py --config ...` adds it without touching the mesh.
 
-The configs' `output_dir` is `.../FEM_v2_{HD,CZ}/<p>` (the current code's folders). `python scripts/init_output_dir.py --configs configs/*.json --apply` fills them from the old `.../FEM_fit_{HD,CZ}/<p>_noreg_hilum_wall` (setup and the runs in the new layout), so the setup steps need not be rerun.
+The configs' `output_dir` is `.../FEM_v3_{HD,CZ}/<p>` (since 2026-12-02: setup built by the pipeline, hilum on the inflated lung, compression barrier from the CT). The previous calibration is in `.../FEM_v2_{HD,CZ}/<p>` (filled from the old `.../FEM_fit_{HD,CZ}/<p>_noreg_hilum_wall` by `scripts/init_output_dir.py`).
 
 ## `physics` – the collapse model
 
