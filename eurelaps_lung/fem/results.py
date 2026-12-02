@@ -114,7 +114,10 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             log.warning("tumour: the %s core keeps no nodal displacement: not tracked", cfg.solver.core)
         else:
             pts, info = trk.measure(U, state["Us"])
-            res["tumour"] = dict(trk.reference_info(), source=str(cfg.tumour), collapsed=info)
+            _, ref = trk.measure(np.zeros_like(problem.nodes), np.zeros_like(state["Us"]))
+            res["tumour"] = dict(trk.reference_info(), source=str(cfg.tumour), collapsed=info, inflated=dict(
+                depth_mm=ref["depth_mm"], edge_to_pleura_mm=ref["edge_to_pleura_mm"],
+                closest_pleura_mm=ref["closest_pleura_mm"], volume_mL=ref["volume_mL"]))
             write_surface(tumour.surface(trk, trk.X), out / "tumour_reference.vtp", "LPS")
             write_surface(tumour.surface(trk, pts, dict(Centroid_LPS=info["centroid_mm"])), out / "tumour.vtp", "LPS")
             log.info("tumour: centroid moved %.1f mm %s (LPS), %.1f mm below the pleura (inflated %.1f), edge %.1f mm "
