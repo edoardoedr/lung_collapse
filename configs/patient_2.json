@@ -113,7 +113,8 @@
     },
     "perturbation": null,
     "barrier": {
-      "phi": "ct"
+      "phi": "ct",
+      "onset": 0.03
     }
   },
   "solver": {
