@@ -1,6 +1,7 @@
 """eurelaps_lung configuration: one JSON file per patient.
 
-    inputs      the segmented surfaces (inflated lung, optional collapsed lung, airways / vessels)
+    inputs      the segmented surfaces (inflated lung, optional collapsed lung, airways / vessels, optional
+                tumour to track through the collapse)
     geometry, hilum, fem_setup    how the model is built from them
     physics     the collapse model: material, E, density, gravity, uniform pressure, wall
     solver      the FEM core and its numerical options
@@ -476,6 +477,7 @@ class PipelineConfig:
     fit: FitConfig
     ct: Path | None = None             # inputs.ct: the CT image (the `ct` step measures density and emphysema)
     contralateral: list = field(default_factory=list)   # inputs.contralateral: surfaces of the other lung
+    tumour: Path | None = None         # inputs.tumour: a closed surface inside the parenchyma, tracked (fem/tumour.py)
     raw: dict | None = None            # the config as read, overrides applied (logged by runner.start)
 
     def solver_options(self, core=None):
@@ -585,13 +587,14 @@ def load_config(source, overrides=None, base_dir=None):
     if not run_name or "/" in run_name or "\\" in run_name:
         raise ValueError("run_name must be a plain folder name")
 
-    inp = _clean(raw["inputs"], "inputs", ("inflated", "collapsed", "structures", "ct", "contralateral"))
+    inp = _clean(raw["inputs"], "inputs", ("inflated", "collapsed", "structures", "ct", "contralateral", "tumour"))
     if "inflated" not in inp:
         raise ValueError("inputs.inflated (the inflated lung surface) is required")
     inflated = data_dir / inp["inflated"]
     collapsed = data_dir / inp["collapsed"] if inp.get("collapsed") else None
     structures = {k: data_dir / v for k, v in (inp.get("structures") or {}).items()}
     ct = data_dir / inp["ct"] if inp.get("ct") else None
+    tumour = data_dir / inp["tumour"] if inp.get("tumour") else None
     contra = inp.get("contralateral") or []
     contralateral = [data_dir / f for f in ([contra] if isinstance(contra, str) else contra)]
 
@@ -657,5 +660,5 @@ def load_config(source, overrides=None, base_dir=None):
                           run_dir=output_dir / "runs" / run_name, check_inputs=check, geometry=geometry,
                           hilum=hilum, fem_setup=fem_setup, physics=physics, solver=solver,
                           collapse=_section(CollapseConfig, raw.get("collapse", {}), "collapse"),
-                          fit=_section(FitConfig, raw.get("fit", {}), "fit"), ct=ct, contralateral=contralateral,
+                          fit=_section(FitConfig, raw.get("fit", {}), "fit"), ct=ct, contralateral=contralateral, tumour=tumour,
                           raw=dict(raw, data_dir=str(data_dir), output_dir=str(output_dir)))

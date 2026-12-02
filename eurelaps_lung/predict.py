@@ -58,6 +58,7 @@ import copy
 import json
 import logging
 import sys
+from pathlib import Path
 from importlib import resources
 
 from . import calibration
@@ -167,14 +168,15 @@ def target_collapse_percent(cfg):
 
 def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name="predict", steps=None,
         overrides=(), base_dir=None, log_name="predict", p0=None, E=None, emphysema=None, ct_density=None,
-        ct_emphysema=None, barrier=None):
+        ct_emphysema=None, barrier=None, tumour=None):
     """Prediction of one patient; returns the run's summary (dict).
 
     config: path of a JSON config, or a dict (e.g. default_config() filled in; relative data_dir /
     output_dir are then taken from base_dir, default the current folder). collapse (a % or "target") or
     p0 [Pa]: how the collapse is driven; E [Pa]: E given instead of the config's (needed with p0 when the
     config has the E rule). emphysema (True / False, the user's reading of the CT), ct_density, ct_emphysema,
-    barrier (True = compression limit from them): see the module docstring."""
+    barrier (True = compression limit from them): see the module docstring. tumour: a surface file to track
+    through the collapse (inputs.tumour; fem/tumour.py)."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")
     if p0 is not None and collapse is not None:
@@ -186,7 +188,8 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     if target and collapse != "target":
         raise ValueError("collapse: a percentage, 'target' or None")
     coll = [] if target else collapse_overrides(collapse)
-    overrides = (list(overrides) + pressure_overrides(p0, E) + E_overrides(E)
+    overrides = (list(overrides) + (["inputs.tumour=%s" % Path(tumour).resolve()] if tumour else [])
+                 + pressure_overrides(p0, E) + E_overrides(E)
                  + ct_overrides(emphysema, ct_density, ct_emphysema, barrier))
     cfg = load_config(config, base + coll + overrides, base_dir=base_dir)
     start(cfg, log_name, overrides)
@@ -283,6 +286,7 @@ def main(argv=None):
     ap.add_argument("--frames", type=int, help="collapse sequence frames (0 = none; default: the config's)")
     ap.add_argument("--steps", nargs="+", choices=GEOMETRY_STEPS,
                     help="rebuild these geometry steps first (default: only when problem.npz is missing)")
+    ap.add_argument("--tumour", metavar="FILE", help="tumour surface to track (inputs.tumour; LPS/RAS tag as the lung)")
     ap.add_argument("--set", nargs="+", metavar="KEY=VALUE", default=[], help="override config keys")
     args = ap.parse_args(argv)
     if args.estimate:
@@ -303,7 +307,8 @@ def main(argv=None):
             sys.exit("--collapse: a percentage or 'target'")
     try:
         run(args.config, collapse=collapse, params=args.params, from_fit=args.from_fit, frames=args.frames,
-            run_name=args.run, steps=args.steps, overrides=args.set, p0=args.p0, E=args.E,
+            run_name=args.run, steps=args.steps,
+            overrides=args.set + (["inputs.tumour=%s" % Path(args.tumour).resolve()] if args.tumour else []), p0=args.p0, E=args.E,
             emphysema=None if args.emphysema is None else args.emphysema == "yes", ct_density=args.ct_density,
             ct_emphysema=args.ct_emphysema, barrier=True if args.barrier else None)
     except ValueError as e:

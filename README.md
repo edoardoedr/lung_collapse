@@ -102,7 +102,7 @@ python main_predict.py --config configs/karl04.json --collapse 50 --params calib
     --set 'physics.gravity={"reference": "supine", "collapse": "left_lateral"}' --run half_lateral
 ```
 
-**A new patient (no collapsed lung):** export from 3D Slicer the inflated lung and the airway, artery and vein trees as `.vtk`; copy `configs/templates/new_patient.json` to `configs/<patient>.json` and set `patient`, `data_dir`, `output_dir`, the file names and the CT (`inputs.ct`), and `physics.emphysema` (true / false: your reading of the CT); then `python main_predict.py --config configs/<patient>.json --collapse 50 [--params ...] --frames 30`. The first run measures the CT (`ct`: density and emphysema volume) and builds the geometry (geometry → hilum → fem_setup); the next ones reuse them. For a surgical pressure: `--p0 1600 --E 1200 --barrier`. Without `--params`, E comes from the built-in rule (`physics.E_Pa {"rule": "collapse"}`).
+**A new patient (no collapsed lung):** export from 3D Slicer the inflated lung and the airway, artery and vein trees as `.vtk`; copy `configs/templates/new_patient.json` to `configs/<patient>.json` and set `patient`, `data_dir`, `output_dir`, the file names and the CT (`inputs.ct`), and `physics.emphysema` (true / false: your reading of the CT); then `python main_predict.py --config configs/<patient>.json --collapse 50 [--params ...] --frames 30`. The first run measures the CT (`ct`: density and emphysema volume) and builds the geometry (geometry → hilum → fem_setup); the next ones reuse them. For a surgical pressure: `--p0 1600 --E 1200 --barrier`. **A tumour to follow:** `--tumour tumour.vtk` (or `inputs.tumour`), a closed surface inside the lung: the run reports where its centroid goes, how deep it is below the pleura and the closest pleura point, per frame in `sequence/tumour_track.csv`; the Slicer loader plays it with the lung (green, centroid in yellow, path as a line). Without `--params`, E comes from the built-in rule (`physics.E_Pa {"rule": "collapse"}`).
 
 **Several patients:** `JOBS=4 bash scripts/run_all.sh [case ...] [-- main_fit.py arguments]` (logs in `logs_run_all/`). One parameter shared by all patients, scanned over values: `python scripts/fit_cohort.py --configs configs/karl*.json --param physics.E_Pa --values 1000 1700 3000`. Every patient predicted at its own collapse %: `python scripts/predict_cohort.py --configs configs/*.json [--params ...]`. A table of all runs: `python scripts/summarize_runs.py <results folder>`.
 
@@ -139,6 +139,7 @@ One JSON per patient in [`configs/`](configs/); **every key is explained in [`co
 │                        summary.json    physical parameters (E, p0, q0, ν, gravity), collapse %, errors, solves
 │                        state.npz       the solution, to re-solve it (sequence)
 │                        sequence/       collapse sequence for Slicer / ParaView
+│                        tumour.vtp, tumour_reference.vtp   with inputs.tumour (and sequence/tumour_###.vtp, tumour_track.csv)
 │                        history.csv, best_state.npz, best_params.json    (fit)
 └── logs/                fit.log / predict.log, config used
 ```

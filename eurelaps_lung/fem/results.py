@@ -8,6 +8,7 @@ import logging
 import numpy as np
 
 from ..data_io import write_surface
+from . import tumour
 from .geometry import WallDistance, assd, closest_on_surface, kabsch, polydata, rotation_deg, signed_volume
 
 log = logging.getLogger(__name__)
@@ -106,6 +107,21 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             rep["density_max_kg_m3"] = rho0 / rep["J_min"] if rho0 else None
             res["compression"] = rep
     res.update(extra or {})
+    trk = tumour.load(cfg, problem)
+    if trk is not None:
+        U = tumour.nodal_displacement(problem, state.get("solver_state"))
+        if U is None:
+            log.warning("tumour: the %s core keeps no nodal displacement: not tracked", cfg.solver.core)
+        else:
+            pts, info = trk.measure(U, state["Us"])
+            res["tumour"] = dict(trk.reference_info(), source=str(cfg.tumour), collapsed=info)
+            write_surface(tumour.surface(trk, trk.X), out / "tumour_reference.vtp", "LPS")
+            write_surface(tumour.surface(trk, pts, dict(Centroid_LPS=info["centroid_mm"])), out / "tumour.vtp", "LPS")
+            log.info("tumour: centroid moved %.1f mm %s (LPS), %.1f mm below the pleura (inflated %.1f), edge %.1f mm "
+                     "from it; closest pleura point %s", info["displacement_norm_mm"],
+                     np.round(info["displacement_mm"], 1).tolist(), info["depth_mm"],
+                     tumour.closest_point_on_triangles(trk.c_ref[None], problem.reference, problem.tris)[0][0],
+                     info["edge_to_pleura_mm"], np.round(info["closest_pleura_mm"], 1).tolist())
 
     write_surface(s, out / "surface.vtp", "LPS")
     np.savez(out / "state.npz", **state_arrays(state))

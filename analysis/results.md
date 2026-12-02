@@ -385,6 +385,14 @@ A new patient from the 3D Slicer extension (left lung, inflated 3071 mL, 927 nod
 
 Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. The user's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (user, 2026-12-02): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
 
+Confirmed in 3D Slicer (torch, the extension with the branch installed, 2026-12-02): supine identical to the previous run (0 mm on all free nodes), lateral and prone as in the table above.
+
+### 5m. Vessels and tumour on the Slicer patient (2026-12-02, branch `exp/live-surgery-simulation`)
+
+**Vessels / airways as stiffness regions (planning numbers).** The extension's airway, artery and vein surfaces voxelised at 1 mm: inside the left lung (3116 mL) arteries 45 mL, veins 47 mL, airways 4 mL (the lung mask leaves out the central bronchi); the trees cover both lungs and the mediastinum (to clip). Local radius of the vessel volume mostly 1.5–3 mm, never above 5. On the current mesh (3932 tets, edge ~19 mm) a tet "touching" a vessel is 52 % of the tets: a SOFA-like ROI there stiffens half the lung. Proxy of the trees pruned at the third branching (calibre >= 4 mm connected to the hilum): 49 mL, 1.6 % of the lung. ROI by "centroid inside" on cells of size h, against that tree: h 2 mm volume 0.83 / Dice 0.81, 3 mm 0.87 / 0.73, 4 mm 0.74 / 0.62, 6 mm 0.38 / 0.36, 19 mm nothing; "touching" overestimates the volume 1.6× at 2 mm, 2.3× at 3 mm. Tetrahedra needed when refining only around the tree (+ one element of margin), coarse elsewhere: ~34 k at 4 mm, ~58 k at 3 mm, ~136 k at 2 mm (uniform 3 mm: ~1 M). Not implemented: waiting for the real pruned trees and the stiffness values.
+
+**Tumour tracking (fem/tumour.py), numpy core.** A 10 mm sphere (4.2 mL) 45 mm below the pleura, 83 mm from the hilum; collapse 50 %, 10 frames. Lung displacement identical with and without the tumour (0 mm). Supine: centroid moved 19.8 mm (L −12.1, P +9.5, S +12.4), depth 45.5 → 38.1 mm, tumour volume 4.2 → 2.4 mL; lateral (turned inflated): 18.5 mm (L −14.6, P −7.6, S +8.5), depth 33.3 mm. The last frame equals the run's result. `test_tumour`: a linear displacement field is carried exactly, an outside tumour refused.
+
 ## 6. Wall and tangential support
 
 **Medians over 14 patients** (patient_2 excluded from the wall runs):

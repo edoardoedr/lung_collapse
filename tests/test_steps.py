@@ -197,3 +197,39 @@ def test_fit_real_target():
 
 if __name__ == "__main__":
     stubs.run_tests(globals())
+
+
+def test_tumour():
+    """fem/tumour.py: tied by barycentric coordinates, a linear displacement field is carried exactly
+    (P1); the centroid follows; a tumour outside the lung is refused."""
+    p = W.problem()
+    if p is None:
+        return "skipped"
+    from eurelaps_lung.fem.tumour import TumourTracker, closest_point_on_triangles
+    cent = p.nodes[p.tets].mean(1)
+    d, _, _ = closest_point_on_triangles(cent, p.reference, p.tris)
+    c0 = cent[d.argmax()]
+    rng = np.random.default_rng(0)
+    dirs = rng.normal(size=(200, 3))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    from scipy.spatial import ConvexHull
+    tris = ConvexHull(dirs).simplices
+    n = np.cross(dirs[tris[:, 1]] - dirs[tris[:, 0]], dirs[tris[:, 2]] - dirs[tris[:, 0]])
+    flip = np.einsum("ij,ij->i", n, dirs[tris].mean(1)) < 0          # outward, consistent
+    tris[flip] = tris[flip][:, ::-1]
+    trk = TumourTracker(p, c0 + 8.0 * dirs, tris)
+    assert np.linalg.norm(trk.c_ref - c0) < 0.5 and not trk.outside.any()
+    A = rng.normal(scale=0.05, size=(3, 3))
+    b = np.array([3.0, -2.0, 1.0])
+    U = p.nodes @ A.T + b
+    pts, m = trk.measure(U)
+    assert np.allclose(pts, trk.X + trk.X @ A.T + b, atol=1e-9)
+    assert np.allclose(m["centroid_mm"], trk.c_ref + A @ trk.c_ref + b, atol=1e-9)
+    assert abs(m["displacement_norm_mm"] - np.linalg.norm(A @ trk.c_ref + b)) < 1e-9
+    far = p.reference.max(0) + 50.0
+    try:
+        TumourTracker(p, far + 5.0 * dirs, tris)
+        raise AssertionError("a tumour outside the lung was accepted")
+    except ValueError:
+        pass
+    return "linear field carried exactly; centroid %.1f mm deep; outside tumour refused" % d.max()

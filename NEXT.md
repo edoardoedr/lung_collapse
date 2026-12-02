@@ -8,9 +8,11 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
-- [ ] Check in Slicer, on the extension's patient, lateral and prone with the branch installed (`LUNGCOLLAPSE_PACKAGE_SPEC`, reinstall: the version is still 0.2.0).
-- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): to discuss.
-- [ ] Tumour: segmentation anchored to the lung mesh, tracked through the collapse sequence: to discuss.
+- [x] Checked in Slicer (torch), on the extension's patient: supine identical, lateral and prone as on the Mac (results 5l).
+- Version 0.2.1 on this branch (tumour input); the extension's branch `exp/live-surgery-simulation` of SlicerEurelapsLung requires it and installs it from this branch.
+- [ ] Airways and vessels in the mechanics: ROI on a mesh refined around the trees pruned at the third branching (elements <= 3 mm there, ~60 k tets: analysis/results.md 5m); first a timing / convergence test of the refined mesh without vessels. Waiting for the pruned trees and the SOFA values.
+- [x] Tumour tracking in the package (`inputs.tumour`, `--tumour`; passive; METHODOLOGY.md 5.1, results 5m).
+- [ ] Tumour in the Slicer extension: a tumour selector, exported with the other inputs (`inputs.tumour`), and its frames / centroid loaded with the sequence (the loader script already does it). Needs the extension's git repository.
 
 ## Server runs
 

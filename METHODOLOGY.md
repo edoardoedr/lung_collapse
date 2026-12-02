@@ -276,6 +276,16 @@ about 1.6 kPa at 25 % and 0.78 kPa at 50 % (residual 0.16 in $\log_{10} E$). In 
 
 A collapse sequence is obtained by solving at $\lambda = 0 \ldots 1$ of the final load: the intermediate shapes are equilibria of the proportional load, not a linear morph.
 
+### 5.1 Tracking a tumour
+
+A segmented tumour (`inputs.tumour`, a closed surface; 2026-12-02) is followed as a passive inclusion: it has the stiffness of the lung and changes nothing in the solution. Each of its surface points $y$, and its centroid (the volume centroid of the inflated tumour), is tied once to the tetrahedron $e$ of the inflated mesh that contains it, by its barycentric coordinates $\lambda_a(y)$; in a deformed state
+
+$$
+y' = \sum_{a=1}^{4} \lambda_a(y)\,\left(X_a + u_a\right),
+$$
+
+the P1 interpolation of the FEM displacement, so the tumour deforms with the parenchyma around it. The centroid must lie inside the lung (else the input is refused); points outside the remeshed surface are tied to the nearest tetrahedron and carried by its linear field. Per state: the centroid, its displacement, its depth below the deformed lung surface and the closest surface point, the distance of the tumour's edge to the surface, and the tumour volume. A stiffer tumour would need its own elements (section 7).
+
 ## 6. Inverse problem
 
 ![Forward and inverse problem](inverse_fem_pressure_fit_detail.svg)
