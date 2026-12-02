@@ -20,7 +20,7 @@
       "arteries": "lung_arteries.vtk",
       "veins": "lung_veins.vtk"
     },
-    "ct": "karl02.nii",
+    "ct": "/home/jovyan/Dataset_Lungs/HD_dataset/raw/karl02.nii",
     "contralateral": [
       "lung_lower_lobe_left.vtk",
       "lung_upper_lobe_left.vtk"
