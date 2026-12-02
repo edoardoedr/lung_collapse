@@ -118,10 +118,11 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             write_surface(tumour.surface(trk, trk.X), out / "tumour_reference.vtp", "LPS")
             write_surface(tumour.surface(trk, pts, dict(Centroid_LPS=info["centroid_mm"])), out / "tumour.vtp", "LPS")
             log.info("tumour: centroid moved %.1f mm %s (LPS), %.1f mm below the pleura (inflated %.1f), edge %.1f mm "
-                     "from it; closest pleura point %s", info["displacement_norm_mm"],
+                     "from it, volume %+.1f %%; closest pleura point %s", info["displacement_norm_mm"],
                      np.round(info["displacement_mm"], 1).tolist(), info["depth_mm"],
                      tumour.closest_point_on_triangles(trk.c_ref[None], problem.reference, problem.tris)[0][0],
-                     info["edge_to_pleura_mm"], np.round(info["closest_pleura_mm"], 1).tolist())
+                     info["edge_to_pleura_mm"], info["volume_change_percent"],
+                     np.round(info["closest_pleura_mm"], 1).tolist())
 
     write_surface(s, out / "surface.vtp", "LPS")
     np.savez(out / "state.npz", **state_arrays(state))

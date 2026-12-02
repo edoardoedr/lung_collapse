@@ -284,7 +284,7 @@ $$
 y' = \sum_{a=1}^{4} \lambda_a(y)\,\left(X_a + u_a\right),
 $$
 
-the P1 interpolation of the FEM displacement, so the tumour deforms with the parenchyma around it. The centroid must lie inside the lung (else the input is refused); points outside the remeshed surface are tied to the nearest tetrahedron and carried by its linear field. Per state: the centroid, its displacement, its depth below the deformed lung surface and the closest surface point, the distance of the tumour's edge to the surface, and the tumour volume. A stiffer tumour would need its own elements (section 7).
+the P1 interpolation of the FEM displacement, so the tumour deforms with the parenchyma around it. The centroid must lie inside the lung (else the input is refused); points outside the remeshed surface are tied to the nearest tetrahedron and carried by its linear field. Per state: the centroid, its displacement, its depth below the deformed lung surface and the closest surface point, the distance of the tumour's edge to the surface, and the tumour volume and its change from the inflated one; over a sequence, the distance travelled by the centroid (the length of its path through the frames, at least the straight displacement). Being passive, the tumour is compressed like the parenchyma around it (−41 % at 50 % collapse in the test of analysis/results.md 5m): its volume change describes the surrounding tissue, not a solid tumour, which is nearly incompressible. A stiffer tumour would need its own elements (section 7).
 
 ## 6. Inverse problem
 

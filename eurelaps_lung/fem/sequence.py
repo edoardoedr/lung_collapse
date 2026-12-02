@@ -139,7 +139,7 @@ def _tumour_frames(trk, problem, out, lams, seq, U_final):
     U_final = tumour.nodal_displacement(problem, U_final)
     X_ref, tris = problem.reference, problem.tris
     V0 = signed_volume(X_ref, tris)
-    rows, path = [], []
+    rows, path, travelled = [], [], 0.0
     for i, (lam, (Us, state)) in enumerate(zip(lams, seq)):
         U = tumour.nodal_displacement(problem, state)
         if U is None:
@@ -151,17 +151,28 @@ def _tumour_frames(trk, problem, out, lams, seq, U_final):
         vol = 100.0 * signed_volume(X_ref + Us, tris) / V0
         write_surface(tumour.surface(trk, pts, dict(LoadFraction=lam, Centroid_LPS=m["centroid_mm"])),
                       out / ("tumour_%03d.vtp" % i), "LPS")
+        if path:
+            travelled += float(np.linalg.norm(np.subtract(m["centroid_mm"], path[-1])))
         path.append(m["centroid_mm"])
         rows.append([i, 100.0 * lam, vol, 100.0 - vol, *m["centroid_mm"], *m["displacement_mm"],
-                     m["displacement_norm_mm"], m["depth_mm"], m["edge_to_pleura_mm"], *m["closest_pleura_mm"]])
+                     m["displacement_norm_mm"], m["depth_mm"], m["edge_to_pleura_mm"], *m["closest_pleura_mm"],
+                     travelled, m["volume_mL"], m["volume_change_percent"]])
     P = np.asarray(path)
     write_surface(polydata_lines(P), out / "tumour_path.vtp", "LPS")
     with open(out / "tumour_track.csv", "w") as f:
         f.write(",".join(tumour.TRACK_COLUMNS) + "\n")
         for r in rows:
             f.write("%d," % r[0] + ",".join("%.3f" % v for v in r[1:]) + "\n")
-    log.info("tumour: centroid moved %.1f mm over the sequence (depth below the pleura %.1f -> %.1f mm); "
-             "tumour_track.csv written", rows[-1][10], rows[0][11], rows[-1][11])
+    log.info("tumour: centroid travelled %.1f mm (%.1f mm from start to end), depth below the pleura %.1f -> "
+             "%.1f mm, volume %+.1f %%; tumour_track.csv written", travelled, rows[-1][10], rows[0][11], rows[-1][11],
+             rows[-1][18])
+    summary_path = out.parent / "summary.json"                 # the path length is known only from the frames
+    if summary_path.is_file():
+        s = json.loads(summary_path.read_text())
+        if s.get("tumour"):
+            s["tumour"]["path_length_mm"] = travelled
+            s["tumour"]["frames"] = len(rows)
+            summary_path.write_text(json.dumps(s, indent=2))
 
 
 def polydata_lines(P):

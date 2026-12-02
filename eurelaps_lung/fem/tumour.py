@@ -9,8 +9,10 @@ its field extended linearly. The centroid must be inside the lung mesh.
 
 Per state (`TumourTracker.measure`): the deformed tumour surface, its centroid (the material point
 of the inflated centroid), the displacement of the centroid, the depth of the centroid below the
-lung surface, the closest lung surface point (where to look for it) and the distance of the
-tumour's edge to the lung surface. numpy / scipy only.
+lung surface, the closest lung surface point (where to look for it), the distance of the tumour's edge to
+the lung surface and the tumour volume (and its change from the inflated one). Over a sequence, the
+distance travelled by the centroid (path_mm: the length of its path, frame by frame; displacement_mm is
+the straight line from the start). numpy / scipy only.
 """
 
 import logging
@@ -21,7 +23,8 @@ log = logging.getLogger(__name__)
 
 TRACK_COLUMNS = ("frame", "load_percent", "volume_percent", "collapse_percent",
                  "centroid_L", "centroid_P", "centroid_S", "disp_L", "disp_P", "disp_S", "disp_mm",
-                 "depth_mm", "edge_to_pleura_mm", "pleura_L", "pleura_P", "pleura_S")
+                 "depth_mm", "edge_to_pleura_mm", "pleura_L", "pleura_P", "pleura_S",
+                 "path_mm", "volume_mL", "volume_change_percent")
 
 
 def closed_volume_centroid(P, tris):
@@ -165,7 +168,8 @@ class TumourTracker:
         disp = c - self.c_ref
         return pts, dict(centroid_mm=c.tolist(), displacement_mm=disp.tolist(), displacement_norm_mm=float(
             np.linalg.norm(disp)), depth_mm=float(d_c[0]), closest_pleura_mm=q_c[0].tolist(),
-            edge_to_pleura_mm=float(d_e.min()), volume_mL=V / 1000, shape_centroid_mm=np.asarray(c_shape).tolist())
+            edge_to_pleura_mm=float(d_e.min()), volume_mL=V / 1000,
+            volume_change_percent=100.0 * (V / self.volume_mm3 - 1.0), shape_centroid_mm=np.asarray(c_shape).tolist())
 
     def reference_info(self):
         return dict(points=int(len(self.X)), volume_mL=self.volume_mm3 / 1000, centroid_mm=self.c_ref.tolist(),
