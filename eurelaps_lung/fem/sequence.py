@@ -227,7 +227,7 @@ def _load_tumour(folder, browser):
         if i < len(rows):
             r = rows[i]
             m = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
-            m.AddControlPoint(-r["centroid_L"], -r["centroid_P"], r["centroid_S"])   # LPS -> RAS
+            m.AddControlPoint([-r["centroid_L"], -r["centroid_P"], r["centroid_S"]])   # LPS -> RAS
             m.SetNthControlPointLabel(0, "tumour %%.0f mm" %% r["disp_mm"])
             cseq.SetDataNodeAtValue(m, key)
             slicer.mrmlScene.RemoveNode(m)
