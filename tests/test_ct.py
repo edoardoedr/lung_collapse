@@ -59,5 +59,13 @@ def test_trachea_air_and_phi():
     return "trachea air -980 HU; phi with / without emphysema"
 
 
+def test_pneumothorax_ct_warning():
+    """An "inflated" lung that is mostly air (the CT of a pneumothorax without the collapsed lung): warned."""
+    assert ct.inflated_mode_warning(dict(mode="inflated", ct_emphysema=64.8)) is not None
+    assert ct.inflated_mode_warning(dict(mode="inflated", ct_emphysema=25.0)) is None
+    assert ct.inflated_mode_warning(dict(mode="pneumothorax", ct_emphysema=64.8)) is None
+    return "warned above %.0f %% in the inflated mode only" % ct.INFLATED_LAA_WARN
+
+
 if __name__ == "__main__":
     stubs.run_tests(globals())

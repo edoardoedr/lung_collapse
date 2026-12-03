@@ -8,8 +8,14 @@ ASSD = mean of fitted → target and target → fitted surface distance, free po
 
 ## 1. Status
 
-- 16 patients, 15 with results. karl19 stops in `registration` (method none) at `surface_mesh.clean_surface` of `lung_right.vtk`: "triangulation left non-triangle cells".
-- Runs (hilum-only clamp, no registration):
+**Current reference (updated 2026-12-02; nothing run since 2026-11-19):**
+
+- 16 patients, all with results (karl19 set up since the `as_triangles` fix, 5g).
+- Fits: `fitE_netgen` (q0 and E, ν 0.30, gravity supine, smooth-field wall, Netgen setups, hilum on the collapsed lung; 7d), same results as `fit_final` (gmsh setups, 5g) within mesh effects. 13 patients with E inside the bounds; karl10, karl18, karl23 at a bound (9).
+- Rule and leave-one-out: `calibration/E_netgen.json` (log₁₀ E = 3.5380 − 0.012883 × collapse %), run `loo_netgen`: ASSD leave-one-out median 6.45 mm, +0.09 mm over the fit (7d). It is the built-in rule (`eurelaps_lung/data/rules.json`), q0 rule in 7f.
+- **Campaign v3 (2026-12-02, 7g):** inflated-lung hilum + compression barrier (onset 0.03), `FEM_v3_{HD,CZ}`, runs `fitE_on003` / `loo_on003`, rule `calibration/E_v3_on003.json` (3.5183 − 0.013229 × collapse %, 13 patients, leave-one-out +0.12 mm median over the fit, no failure). Candidate to replace the built-in rule.
+
+**Runs of the code before the 2026-11-16 rewrite** (hilum-only clamp, no registration; then karl19 stopped at `surface_mesh.clean_surface`, since fixed):
 
 | Run | Loss | Wall | `support_k` | Patients | Notes |
 |---|---|---|---|---|---|
@@ -383,7 +389,7 @@ A new patient from the 3D Slicer extension (left lung, inflated 3071 mL, 927 nod
 | lateral, turned while collapsing | **−14.7** | **−9.4** | 1.5 | right **and anterior**: body force γ(−x − y), 45° between lateral and prone |
 | lateral, turned inflated | **−12.8** | 1.7 | 3.3 | right only (towards the mediastinum) |
 
-Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. The user's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (user, 2026-12-02): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
+Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. Domenico Riggio's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (Domenico Riggio, 2026-12-02; accepted by the user on merging into `main`, 2026-12-03): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
 
 Confirmed in 3D Slicer (torch, the extension with the branch installed, 2026-12-02): supine identical to the previous run (0 mm on all free nodes), lateral and prone as in the table above.
 
@@ -618,6 +624,64 @@ For the 3D Slicer extension (the user can drive a run by the collapse % or by th
 - As in section 5: q0 follows the collapse %, p0 hardly does (with both rules p0 goes from ~400 Pa at 0 % to ~250 Pa at 95 %). So with E tied to the collapse % by its rule, p0 cannot drive the collapse; driven by p0, E must be given and the collapse % is estimated from q0 = p0 / E.
 - In the package (0.1.1): the q0 rule is part of every rule file (`calibration.fit_q0_rule`, written by `main_calibrate.py`), the default in `eurelaps_lung/data/rules.json`; `predict.estimate()` gives the estimates; the run itself still searches q0 (collapse % given) or takes p0.
 - Checks: karl01 in Slicer, p0 330 Pa and E 1300 Pa: estimate 31.9 %, run 29.1 %; karl04 (`tests/test_predict.py`, numpy core), p0 300 Pa and E 1300 Pa: estimate 28.0 %, run 29.6 %.
+
+### 7g. Campaign v3: recalibration with the inflated hilum and the compression barrier (server, 2026-12-02)
+
+`FEM_v3_{HD,CZ}`, everything rebuilt by the pipeline: `ct` (server CTs in `raw/`, read with itk: density and LAA% equal to the Mac values on all 16), `check_inputs` → `fem_setup` (Netgen; karl04 1185 volume nodes), then `main_calibrate.py --fit E` (fits → rule → leave-one-out). Runs: `fitE` / `loo` with `physics.barrier={"phi": "ct"}` (onset 0.1), `fitE_nobar` / `loo_nobar` without (`--set physics.barrier=null`). Rule files `calibration/E_v3.json`, `E_v3_nobar.json`. Reference: `E_netgen` / `loo_netgen` (7d: collapsed-lung hilum, no barrier).
+
+| | v2 Netgen | v3, no barrier | v3, barrier |
+|---|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5380, −0.012883 | 3.4518, −0.011134 | 3.5646, −0.014643 |
+| E at 25 / 50 / 75 % [Pa] | 1644 / 783 / 373 | 1492 / 785 / 413 | 1585 / 678 / 290 |
+| residual sd / slope error rms (log₁₀) | 0.158 / 0.172 | 0.183 / 0.198 | 0.194 / 0.215 |
+| q0 rule a, b | −0.9351, 0.010662 | −0.9754, 0.011288 | −1.0132, 0.012348 |
+| patients in the rule (collapse range) | 13 (23–86 %) | 13 (23–86 %) | 12 (23–65 %): patient_2 at the E bound |
+| ASSD fit median / mean [mm] | 6.36 / 7.19 | 6.36 / 7.16 | 6.23 / 6.90 (12) |
+| LOO − fit median / mean / max [mm] | +0.09 / +0.19 / +0.78 | +0.07 / +0.18 / +0.69 (karl02) | +0.20 / +0.29 / +1.13 (karl02); patient_2 failed |
+
+Per patient, ASSD of the fit [mm], no barrier → barrier (the others within 0.1 mm): karl19 8.85 → 7.97, karl23 8.36 → 7.18 (E at the bound in both), karl20 8.04 → 7.95, patient_2 9.29 → 9.84.
+
+- **Inflated hilum (v2 → v3 no barrier): small cost.** Leave-one-out as good (+0.07 median); E at 50 % unchanged (785 Pa). The rule is more scattered mainly through karl17: fitted slope 0.707 against ~0.26 at the same collapse (leave-one-out +0.47 mm, was −0.08). Its inflated-lung hilum is wrong: ring centres at 76 mm (airways) and 57 mm (veins) from the hilum (the step warns), the hilum moves 39 mm (7e).
+- **Barrier: real gain where the collapse is locally strong** (karl19 −0.9 mm, karl23 −1.2 mm: without it parts of the lung compress beyond the tissue limit), **but with onset 0.1 it breaks patient_2**: fit at E 160 Pa (bound), q0 1.38, mean J 0.160 against the observed 0.137 (φ 0.114), 95.5 % of the volume inside the barrier zone (J < φ + 0.1 = 0.214), mean density 749 kg/m³; the forward run stops at volume 0.160 (q0 1.38) and the leave-one-out fails. The CT agrees with the observed volume (collapsed density 868 kg/m³ → J 0.138, LAA 0 %): the limit is right, the transition zone is too wide. Next: onset 0.03 on patient_2, karl19, karl23 (NEXT.md).
+- The same three patients at the E bound as before (karl10, karl18, karl23): leave-one-out +1.6 to +6.0 mm with either setting.
+
+**Barrier onset 0.03** (`fitE_on003`, `physics.barrier={"phi": "ct", "onset": 0.03}`, the three patients where the barrier acts). ASSD fit [mm], E [Pa], J_min:
+
+| | no barrier | onset 0.1 | onset 0.03 |
+|---|---|---|---|
+| patient_2 | 9.29, E 333, J_min 0.015 | 9.84, E 160 (bound), 0.124, 95.5 % of the volume active | 9.92, E 241 (inside), 0.116, 61.0 % active |
+| karl19 | 8.85, E 636, 0.027 | 7.97, E 318, 0.116, 58.8 % | 8.24, E 432, 0.097, 46.2 % |
+| karl23 | 8.36, E 160 (bound), 0.032 | 7.18, E 160, 0.234, 22.5 % | 7.34, E 160, 0.222, 17.2 % |
+
+- Without the barrier the fits compress elements to 1.5–3 % of their volume (φ 0.09–0.11): patient_2's better ASSD without it rests on impossible compressions.
+- patient_2 costs ~0.6 mm with either onset: the CT puts it almost entirely at the tissue limit (868 kg/m³), so the model must compress it nearly uniformly (to check on the J map of the fit).
+- Onset 0.03 keeps patient_2 inside the E bounds (the rule covers 23–86 % again) at 0.16–0.27 mm on karl19 / karl23; Newton converges with the narrower zone. Proposed for the calibration (user to decide): `main_calibrate.py ... --fit-run fitE_on003 --loo-run loo_on003 --set 'physics.barrier={"phi": "ct", "onset": 0.03}'`.
+
+**Calibration with onset 0.03** (user, 2026-12-02: onset 0.03 in the configs; `fitE_on003` / `loo_on003`, `calibration/E_v3_on003.json`; the first leave-one-out of patient_2 stopped at volume 0.144 for 0.137 in 15 solves, `forward.find_q0` fixed, leave-one-out rerun with `--skip-fit`):
+
+| | v2 Netgen | v3, no barrier | v3, barrier onset 0.1 | **v3, barrier onset 0.03** |
+|---|---|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5380, −0.012883 | 3.4518, −0.011134 | 3.5646, −0.014643 | **3.5183, −0.013229** |
+| E at 25 / 50 / 75 % [Pa] | 1644 / 783 / 373 | 1492 / 785 / 413 | 1585 / 678 / 290 | 1540 / 719 / 336 |
+| residual sd / slope error rms (log₁₀) | 0.158 / 0.172 | 0.183 / 0.198 | 0.194 / 0.215 | 0.180 / 0.195 |
+| q0 rule a, b | −0.9351, 0.010662 | −0.9754, 0.011288 | −1.0132, 0.012348 | −0.9676, 0.011076 |
+| patients in the rule (collapse range) | 13 (23–86 %) | 13 (23–86 %) | 12 (23–65 %) | 13 (23–86 %) |
+| ASSD fit median / mean [mm] | 6.36 / 7.19 | 6.36 / 7.16 | 6.23 / 6.90 (12) | 6.36 / 7.15 |
+| ASSD leave-one-out median / mean [mm] | 6.45 / 7.38 | 6.57 / 7.33 | 6.56 / 7.19 (12) | 6.58 / 7.38 |
+| LOO − fit median / mean / max [mm] | +0.09 / +0.19 / +0.78 | +0.07 / +0.18 / +0.69 | +0.20 / +0.29 / +1.13 | +0.12 / +0.23 / +0.95 (karl02) |
+| leave-one-out failures | 0 | 0 | patient_2 | 0 |
+
+- All 16 leave-one-out predictions converge; patient_2 85.9 % for 86.3 %, ASSD 9.93 vs 9.92 of its fit. The three at the E bound as before: karl10 +1.74, karl18 +2.31, karl23 +6.03 mm.
+- Against v2 (collapsed-lung hilum, no barrier) the prediction costs the same on the mean (7.38 mm) and ~0.1 mm on the median; the rule is a little more scattered (sd 0.180 vs 0.158), mostly through karl17's hilum. In exchange the model respects the compression limit (J_min 0.10–0.12 on the patients where it acts, 0.015–0.03 without it) and uses the hilum the prediction can compute.
+- Candidate for the built-in rule (NEXT.md): `calibration/E_v3_on003.json`.
+
+### 7h. The prediction path from an empty folder (server, karl04, 2026-12-03)
+
+`main_predict.py --config configs/karl04.json --collapse 51.4 --set output_dir=<new> inputs.collapsed=null` (1a), and `predict.run` on `predict.default_config()` + karl04's surfaces, as the Slicer extension does (1b, torch CPU + SuperLU).
+
+- 1a: ct → geometry → hilum → fem_setup → collapse → 30-frame sequence by itself in 2 min (GPU); same Netgen mesh as `FEM_v3` (1185 nodes, 5393 tets, 5365.6 mL); collapse 51.1 % in 3 solves (E 1360 Pa of the config: no `--params`).
+- **CT mode.** Without the collapsed lung the `ct` step reads the CT as one of the inflated lung; the cohort CTs are pneumothorax CTs, so it measured the pleural air inside the cavity: LAA%-950 64.8 % (7.3 % on the contralateral lung), density 89 kg/m³ (85), φ 0.435 instead of 0.12. Not an error of the mode (a preoperative CT would be right) but silent: the step now warns above 40 % (`ct.INFLATED_LAA_WARN`), and the Slicer tooltip says to give the collapsed lung with a pneumothorax CT. The inflated mode has not been checked on a real preoperative CT (none in the cohort).
+- **torch on the server CPU** (1b): sign check 10.5 min (2 s on the GPU with the same model), then every solve stopped at `max_solve_s` 600 s; `find_q0` halved q0 13 times (2.5 h) before giving up. Now a solve out of time stops the run with a message. Cause not checked (likely torch threads against the container's CPU quota); the time that matters is in Slicer on a desktop (NEXT.md).
 
 ## 8. Evidence behind the design choices
 

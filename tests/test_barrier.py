@@ -154,17 +154,27 @@ def _J(s):
 
 def test_config_phi_from_ct():
     from eurelaps_lung.config import load_config
-    cfg = load_config(stubs.ROOT / "configs/karl08.json",
-                      ['physics.barrier={"phi": "ct"}', "solver.core=torch"])
-    b = cfg.physics.barrier
-    ph = json.loads((stubs.ROOT / "configs/karl08.json").read_text())["physics"]
-    expect = ph["ct_density"] / 1050 + 0.54 * ph["ct_emphysema"] / 100
-    assert abs(b["phi"] - expect) < 1e-12, (b, expect)
-    no = load_config(stubs.ROOT / "configs/karl08.json",
-                     ['physics.barrier={"phi": "ct"}', "physics.emphysema=false"]).physics.barrier
-    assert abs(no["phi"] - ph["ct_density"] / 1050) < 1e-12 and no["phi_trapped"] == 0.0
+    cfg_file = stubs.ROOT / "configs/karl08.json"
+    # the configs do not carry the CT values (output_dir/ct/ct_values.json, written by the `ct` step on the
+    # server): without them the barrier is pending and solver_options refuses it
+    pend = load_config(cfg_file, ['physics.barrier={"phi": "ct"}', "solver.core=torch",
+                                  "physics.ct_density=null", "physics.ct_emphysema=null"])
+    assert pend.physics.barrier.get("pending"), pend.physics.barrier
     try:
-        load_config(stubs.ROOT / "configs/karl08.json", ['physics.barrier={"phi": "ct"}', "physics.emphysema=null"])
+        pend.solver_options()
+        raise AssertionError("solver_options accepted a pending barrier")
+    except ValueError:
+        pass
+    rho, laa = 180.0, 12.0
+    ct = ["physics.ct_density=%g" % rho, "physics.ct_emphysema=%g" % laa]
+    cfg = load_config(cfg_file, ['physics.barrier={"phi": "ct"}', "solver.core=torch"] + ct)
+    b = cfg.physics.barrier
+    expect = rho / 1050 + 0.54 * laa / 100
+    assert abs(b["phi"] - expect) < 1e-12, (b, expect)
+    no = load_config(cfg_file, ['physics.barrier={"phi": "ct"}', "physics.emphysema=false"] + ct).physics.barrier
+    assert abs(no["phi"] - rho / 1050) < 1e-12 and no["phi_trapped"] == 0.0
+    try:
+        load_config(cfg_file, ['physics.barrier={"phi": "ct"}', "physics.emphysema=null"] + ct)
         raise AssertionError("barrier phi ct accepted without physics.emphysema")
     except ValueError:
         pass

@@ -1,7 +1,7 @@
 {
   "patient": "karl06",
   "data_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/vtk_surfaces_HD/karl06",
-  "output_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/FEM_v2_HD/karl06",
+  "output_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/FEM_v3_HD/karl06",
   "steps": [
     "ct",
     "check_inputs",
@@ -20,7 +20,7 @@
       "arteries": "lung_arteries.vtk",
       "veins": "lung_veins.vtk"
     },
-    "ct": "karl06.nii",
+    "ct": "/home/jovyan/Dataset_Lungs/HD_dataset/raw/karl06.nii",
     "contralateral": [
       "lung_lower_lobe_left.vtk",
       "lung_upper_lobe_left.vtk"
@@ -53,7 +53,7 @@
     "collapsed_output": "lung_collapsed_mesh.vtp"
   },
   "hilum": {
-    "lung": "collapsed",
+    "lung": "inflated",
     "output": "hilum_anchor.mrk.json",
     "max_ring_distance_mm": 50.0
   },
@@ -110,7 +110,11 @@
       "stiffness": 20.0,
       "eps": 0.5
     },
-    "perturbation": null
+    "perturbation": null,
+    "barrier": {
+      "phi": "ct",
+      "onset": 0.03
+    }
   },
   "solver": {
     "_comment": "core: torch | warp | getfem (validation); the rest are the core's options (eurelaps_lung/fem/solvers/nodal.py)",

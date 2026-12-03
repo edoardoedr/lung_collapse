@@ -7,25 +7,22 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 ## Live surgery simulation (branch `exp/live-surgery-simulation`, 2026-12-02)
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
-- [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
+- [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l. On main since 0.3.1.
 - [x] Checked in Slicer (torch), on the extension's patient: supine identical, lateral and prone as on the Mac (results 5l).
-- Version 0.2.1 on this branch (tumour input); the extension's branch `exp/live-surgery-simulation` of SlicerEurelapsLung requires it and installs it from this branch.
+- [x] Tumour tracking in the package (`inputs.tumour`, `--tumour`; passive; METHODOLOGY.md 5.1, results 5m) and in the Slicer extension (its branch `exp/live-surgery-simulation`). Version 0.3.2 on this branch = main 0.3.1 + the tumour; the extension's branch requires it and installs it from this branch.
+- [ ] Mesh resolution presets (fast = now / finer), timed on the Mac; supine default unchanged.
 - [ ] Airways and vessels in the mechanics: ROI on a mesh refined around the trees pruned at the third branching (elements <= 3 mm there, ~60 k tets: analysis/results.md 5m); first a timing / convergence test of the refined mesh without vessels. Waiting for the pruned trees and the SOFA values.
-- [x] Tumour tracking in the package (`inputs.tumour`, `--tumour`; passive; METHODOLOGY.md 5.1, results 5m).
-- [ ] Tumour in the Slicer extension: a tumour selector, exported with the other inputs (`inputs.tumour`), and its frames / centroid loaded with the sequence (the loader script already does it). Needs the extension's git repository.
 
 ## Server runs
 
-- [ ] **Copy the CTs to the server** (2026-11-19): each `Input_CT/<p>.nii[.gz]` into the patient's `data_dir` (the configs' `inputs.ct`), and check that the contralateral lobe files (`inputs.contralateral`) are there; then `--steps ct` once per patient (writes `output_dir/ct/ct_values.json`, the configs no longer carry `ct_density` / `ct_emphysema`). Needs SimpleITK (or itk) in `lungfem`.
-- [ ] **Compression barrier and emphysema** (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k; commands given 2026-11-19):
-  - C1: the cohort `fit_final` with `physics.barrier={"phi": "ct"}` (`run_name=fit_barrier`): ASSD within 0.1 mm of `fit_final`; patient_2 is inside the barrier zone (φ 0.114, observed 0.138) and may change.
+**Current reference: campaign v3** (2026-12-02/03, analysis/results.md 7g–7h): `FEM_v3_{HD,CZ}/<p>`, Netgen setups by the pipeline, hilum on the inflated lung, compression barrier onset 0.03; runs `fitE_on003` / `loo_on003`, rule `calibration/E_v3_on003.json` = the built-in rule of the package 0.3.0 (tag `v0.3.0`); 0.3.1 (tag `v0.3.1`, extension pinned to it) adds only the collapse position turned inflated (`physics.gravity.turn`), same rule. `FEM_v2` stays as the reference of the old calibration.
+
+- [ ] **karl17 hilum on the inflated lung** (airways ring 76 mm, veins 57 mm from the hilum; also karl20, veins ring): look at `FEM_v3_HD/karl17/hilum/rings.vtp` + `hilum_anchor.mrk.json` in Slicer; fix the ring choice or accept it as a case where the extension must warn. It is the main source of the rule scatter.
+- [ ] V3 tables: `python scripts/summarize_runs.py /home/jovyan/Dataset_Lungs/{HD_dataset/FEM_v3_HD,CZ_dataset/FEM_v3_CZ} --runs fitE_on003 loo_on003 fitE_nobar loo_nobar --out analysis/runs_v3.csv` (download it to the Mac).
+- [ ] Compression barrier (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k):
   - C2: the model's collapsed density ρ̄₀ / J by antero-posterior thirds against the CT (results 5e: posterior / anterior 1.1–2.4).
-  - C3: surgery, `physics.collapse={"p0_Pa": 1600}` (12 mmHg) with the barrier, supine and lateral decubitus (operated side up), E 0.7 / 1.2 / 2 kPa, on karl06, karl04, karl08, patient_2: convergence, final volume against φ, shape against E. If the shape hardly depends on E, the pressure-driven mode uses one E (~1.2 kPa).
+  - C3: surgery, `--p0 1600` (12 mmHg), supine and lateral decubitus (operated side up: `left_lateral` for a right lung), E 0.7 / 1.2 / 2 kPa, on karl06, karl04, karl08, patient_2: convergence, final volume against φ, shape against E. If the shape hardly depends on E, the pressure-driven mode uses one E (~1.2 kPa). Commands ready (2026-12-03), not run.
   - C4: karl08, karl17 with `physics.emphysema=false`: how much the trapped air changes the final volume.
-- [ ] Make `FEM_v2_{HD,CZ}/<p>/fem/setup/` the Netgen setups (copy from `FEM_v2_netgen_*` or rerun `fem_setup`), after `scripts/init_output_dir.py --configs configs/*.json --apply` if not done.
-- [ ] Recompute the rules file from the server summaries: `python main_calibrate.py --configs configs/*.json --fit E --fit-run fitE_netgen --skip-fit --no-loo --out calibration/E_netgen.json --make-default`; the E rule should stay 3.5380, −0.012883 and the q0 rule match the Mac one within rounding; commit `rules.json`.
-- [ ] Cohort fits and leave-one-out with the hilum computed on the inflated lung (`--set hilum.lung=inflated`, separate output folder), as the prediction does: if the rule changes, it becomes the built-in one (locally the hilum moves 0–3.6 mm on 14 / 16, 39 mm on karl17, 12 mm on karl20: results 7e).
-- [ ] Checks of the entry points not yet run on the server: `main_calibrate.py ... --skip-fit` against the earlier leave-one-out table; `main_predict.py --collapse` on a config with `inputs.collapsed: null` in a fresh `output_dir`; the regions fit with the new code; `geometry` + `fem_setup` in a fresh `output_dir` against the existing files.
 
 ## Data
 
@@ -37,7 +34,7 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 ## Model
 
-- [ ] The missing load on karl10, karl18, karl23 (E at a bound, prediction +2.6 to +4.7 mm): first after their re-segmentation; then in Slicer where the fit misses (medial / diaphragmatic / dorsal) and which load would explain it (mediastinum, diaphragm). A physics change: to agree first.
+- [ ] The missing load on karl10, karl18, karl23 (E at a bound, leave-one-out +1.7 to +6.0 mm over the fit in v3): first after their re-segmentation; then in Slicer where the fit misses (medial / diaphragmatic / dorsal) and which load would explain it (mediastinum, diaphragm). A physics change: to agree first.
 - [ ] Barrier, later: φ per element from the inflated CT of a new patient (density and emphysema per tetrahedron); the trapped fraction r per patient, or higher inside bullae.
 - [ ] Optional: trapped air by approximate lobe from the airways (centerline with lobe labels from a Slicer extension, `Input_Data/<p>/`): partition the collapsed lung by the nearest labelled centerline point, air fraction per lobe from the HU, compare with the fit error map. Analysis only.
 - [ ] Check the rotation in the collapse sequences where the collapse is large (karl23 73°, patient_2 44°, patient_1 34°, karl04 32°; median 11°).
@@ -46,8 +43,9 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 ## 3D Slicer extension and package
 
-- [ ] Add to the extension (repository `SlicerEurelapsLung`, prediction only) what was added on 2026-11-19: the compression barrier (`physics.barrier`), emphysema yes / no (a user input) with its volume from the CT, the CT density (`scripts/ct_density.py` logic on the inflated CT), the pressure-driven mode (`p0`, 12 mmHg) with a fixed E, the lateral decubitus position.
-- [ ] Tag the package version the extension pins (after the barrier changes: a new version), decide whether the repository is public and its license.
+- [ ] Run the extension self-test in Slicer (Developer mode → Reload and Test) with 0.3.0, and time a real prediction on the Mac (karl04: give the collapsed lung, the cohort CTs are pneumothorax CTs; or density 85 / emphysema 7.3 % by hand). torch on the server CPU was ~300× slower than the GPU (results 7h), probably the container's threads.
+- [ ] The inflated-lung CT mode (`ct` step without the collapsed lung) has never seen a real preoperative CT: check it when one is available.
+- [ ] Decide whether the repositories are public and their license.
 - [ ] Open: hilum clamp from the airways only, or the vessels required too (the extension needs them segmented).
 - [ ] Future tests: forward in float32 against float64 (needs a `dtype` option in `TorchSolver` and a looser `newton_tol`); a Mac sparse LU against SciPy SuperLU, only if the linear solve is the bottleneck; a surface remesh without pyacvd (Netgen's STL remesh or gmsh, GPL) if pyacvd breaks in Slicer (different surface nodes: the calibration must be redone).
 

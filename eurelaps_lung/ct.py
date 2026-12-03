@@ -22,6 +22,7 @@ import numpy as np
 TISSUE_DENSITY = 1050.0        # airless lung (tissue + blood) [kg/m3]
 TRAPPED_FRACTION = 0.54        # share of the emphysematous air that stays in (cohort, analysis/results.md 5j)
 BORDER_MM = 2.0                # partial volume at the lung border
+INFLATED_LAA_WARN = 40.0       # LAA%-950 above this in an "inflated" lung: likely a pneumothorax CT
 
 
 def _r_vox(spacing, mm=BORDER_MM):
@@ -228,6 +229,18 @@ def measure(ct_path, inflated, collapsed=None, contralateral=(), airways=None):
 VALUES_FILE = "ct/ct_values.json"
 
 
+def inflated_mode_warning(v):
+    """A message when the CT measured as an inflated lung looks like a pneumothorax CT (the inflated
+    surface then holds the pleural air: emphysema volume far too high, wrong barrier), else None. The
+    mode follows the inputs: a collapsed lung given = pneumothorax CT."""
+    laa = v.get("ct_emphysema")
+    if v.get("mode") != "inflated" or laa is None or laa <= INFLATED_LAA_WARN:
+        return None
+    return ("the CT has %.0f %% of emphysema (LAA%%-950) in the inflated lung (> %.0f %%): is it the CT of a "
+            "pneumothorax? Then give the collapsed lung segmentation (inputs.collapsed), so that the density is "
+            "measured on it; as it is, density and compression limit are not reliable" % (laa, INFLATED_LAA_WARN))
+
+
 def run(cfg):
     """`ct` step: the CT values of the patient (measure) -> output_dir/ct/ct_values.json, read by the
     config loader for physics.ct_density / ct_emphysema when the config does not set them. Skipped
@@ -240,6 +253,10 @@ def run(cfg):
                  "barrier is used")
         return None
     v = measure(cfg.ct, cfg.inflated, cfg.collapsed, cfg.contralateral, cfg.structures.get("airways"))
+    w = inflated_mode_warning(v)
+    if w:
+        v["warning"] = w
+        log.warning(w)
     out = cfg.output_dir / VALUES_FILE
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(v, indent=2))

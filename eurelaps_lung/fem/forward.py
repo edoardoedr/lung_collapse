@@ -15,7 +15,7 @@ import time
 
 import numpy as np
 
-from .fit import describe_load, hilum_position, make_solver, sign_check
+from .fit import describe_load, hilum_position, make_solver, sign_check, timeout_error
 from .geometry import signed_volume
 from .load import LoadModel
 from .problem import CollapseProblem
@@ -48,11 +48,16 @@ def run(cfg):
         x = np.array([q0])
         body = level.body(x)
         n_solves[0] += 1
+        timeouts = solver.stats().get("fail_time", 0)
         Us = solver.solve(sign * level.q_solver(x), nu, body) if model.has_body else \
             solver.solve(sign * level.q_solver(x), nu)
         if Us is None:
             n_solves[1] += 1
-            log.info("  q0 %.4f: solve failed", q0)
+            st = solver.stats()
+            log.info("  q0 %.4f: solve failed (solver so far: %s)", q0, ", ".join(
+                "%s %s" % (k, v) for k, v in st.items() if v and (k.startswith("fail") or k == "newton_calls")))
+            if solver.stats().get("fail_time", 0) > timeouts:      # a smaller q0 will not be faster
+                raise timeout_error(solver, q0)
             return None, None
         r = signed_volume(X_ref + Us, tris) / V0
         log.info("  q0 %.4f: volume %.1f %% of the inflated one", q0, 100 * r)
@@ -63,7 +68,9 @@ def run(cfg):
         q0 = ph.q0.value if ph.q0 is not None else ph.p0_Pa / ph.E_Pa.value
         Us, _ = solve(q0)
         if Us is None:
-            raise RuntimeError("the forward solve failed (q0 %.3f): see the solver statistics in the log" % q0)
+            raise RuntimeError("the forward solve failed (q0 %.3f): failed Newton runs by reason above (inverted = an "
+                               "element inverted, beyond the compression barrier or out of the wall grid; maxit = "
+                               "not converged); a smaller solver.min_load_step or more load_steps may get through" % q0)
     else:
         q0, Us, search = find_q0(solve, ph.volume_ratio, nu, fc)
     x = np.array([q0])
@@ -83,7 +90,8 @@ def run(cfg):
 def find_q0(solve, target, nu, fc):
     """q0 with volume ratio `target` (tolerance fc.volume_tol): (q0, displacement, search record).
     First guess from the hydrostatic response, 1 - V/V0 = q / (K/E); then secant steps kept inside
-    the bracket; a failed solve halves the step from the last good q0."""
+    the bracket; a failed solve halves the step from the last good q0 (a solve out of time stops the
+    run instead: see run)."""
     K = 1.0 / (3.0 * (1.0 - 2.0 * nu))
     lo = (0.0, 1.0)                                             # (q0, ratio) with ratio > target
     hi = None                                                   # ... with ratio < target
@@ -108,7 +116,13 @@ def find_q0(solve, target, nu, fc):
         else:
             hi = (q, r)
         if hi is None:                                          # not bracketed yet: extrapolate, at most x2
+            # slope of the last two solves (the curve flattens near the compression limit, where the
+            # secant from the origin gives ever smaller steps), else the secant from the origin
+            prev = [h for h in history[:-1] if h[1] > target]
             slope = (lo[1] - 1.0) / lo[0] if lo[0] > 0 else -1.0 / K
+            if prev and lo[0] != prev[-1][0]:
+                local = (lo[1] - prev[-1][1]) / (lo[0] - prev[-1][0])
+                slope = local if local < 0 else slope
             q = min(lo[0] + (target - lo[1]) / slope, 2.0 * lo[0] + 0.05) if slope < 0 else 2.0 * lo[0] + 0.05
         else:
             qs = lo[0] + (target - lo[1]) * (hi[0] - lo[0]) / (hi[1] - lo[1])

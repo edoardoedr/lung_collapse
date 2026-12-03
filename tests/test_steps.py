@@ -5,6 +5,7 @@ stand-ins for VTK (fakes.py). Skipped without a local copy of the fem_setup outp
 """
 
 import json
+import time
 import shutil
 import tempfile
 from pathlib import Path
@@ -98,10 +99,10 @@ def test_turn():
     sup = [gravity_load(p, g) for g in ({"reference": "supine", "collapse": "supine"},
                                         {"reference": "supine", "collapse": "supine", "turn": "inflated"},
                                         {"reference": "supine", "collapse": "supine", "turn": "collapsing"}, "supine")]
-    for q, body, d, m in sup[1:]:
+    for q, body, _, m in sup[1:]:
         assert np.array_equal(q, sup[0][0], equal_nan=True) and body == sup[0][1] == 0.0 and not m.has_body
     for pos, e in (("left_lateral", [1.0, 0.0, 0.0]), ("right_lateral", [-1.0, 0.0, 0.0]), ("prone", [0.0, -1.0, 0.0])):
-        q, body, d, m = gravity_load(p, {"reference": "supine", "collapse": pos})
+        q, body, _, m = gravity_load(p, {"reference": "supine", "collapse": pos})
         q2, body2, _, m2 = gravity_load(p, {"reference": pos, "collapse": pos})
         assert np.array_equal(q, q2, equal_nan=True) and not m.has_body and body == body2 == 0.0 and m.extent == m2.extent
         qc, _, dc, mc = gravity_load(p, {"reference": "supine", "collapse": pos, "turn": "collapsing"})
@@ -140,6 +141,20 @@ def test_forward_volume_ratio():
             % (q0, s["solves"], s["physics"]["p0_Pa"], s["physics"]["E_Pa"], s["assd_mm"]))
 
 
+def test_forward_stops_on_timeout():
+    """A solve out of solver.max_solve_s stops the volume search at once (no halving of q0)."""
+    cfg = config(['physics.collapse={"volume_ratio":0.5}', "run_name=timeout", "solver.max_solve_s=0.001"])
+    if cfg is None:
+        return "skipped"
+    t0 = time.time()
+    try:
+        forward.run(cfg)
+        raise AssertionError("the run must stop on the timeout")
+    except RuntimeError as e:
+        assert "max_solve_s" in str(e), e
+    return "stopped after one solve, %.1f s" % (time.time() - t0)
+
+
 def test_forward_E_rule():
     """E from the collapse % (physics.E_Pa {"rule": "collapse"}) and the CT density in the summary."""
     cfg = config(['physics.collapse={"volume_ratio":0.8}', 'physics.E_Pa={"rule":"collapse"}',
@@ -155,6 +170,25 @@ def test_forward_E_rule():
     assert abs(ph["E_Pa_ct"] - E * 125 / cfg.physics.tissue_density) < 1e-6 * E and abs(ph["p0_Pa_ct"] - ph["q0"] * ph["E_Pa_ct"]) < 1e-6
     return "E %.0f Pa at 20 %% collapse; with the CT density 125 kg/m3: E %.0f, p0 %.0f Pa" % (
         E, ph["E_Pa_ct"], ph["p0_Pa_ct"])
+
+
+def test_find_q0_near_compression_limit():
+    """Volume search on a curve that flattens towards the compression limit (patient_2 with the
+    barrier: 0.144 reached in 15 solves against 0.137 with the secant from the origin)."""
+    from types import SimpleNamespace
+    fc = SimpleNamespace(volume_tol=0.005, max_search_solves=15)
+    lim, out = 0.125, []                    # through patient_2's last solves: q0 0.895 -> 0.148, 1.0 -> 0.144
+    for target in (0.137, 0.30, 0.60):
+        n = [0]
+
+        def solve(q):
+            n[0] += 1
+            return np.zeros(1), lim + (1.0 - lim) / (1.0 + q / 0.173) ** 2
+
+        q, _, rec = forward.find_q0(solve, target, 0.3, fc)
+        assert abs(rec["reached"] - target) <= fc.volume_tol, rec
+        out.append("%.3f in %d" % (target, n[0]))
+    return "ratio " + ", ".join(out) + " solves"
 
 
 def test_fit_recovers_parameters():

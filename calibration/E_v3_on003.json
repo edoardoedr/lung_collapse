@@ -1,0 +1,67 @@
+{
+  "rule": "E",
+  "coef": [
+    3.5182881202664187,
+    -0.013228663960596071
+  ],
+  "a": 3.5182881202664187,
+  "b": -0.013228663960596071,
+  "tissue_density": 200.0,
+  "fit_tissue_density": [
+    200.0
+  ],
+  "nu": 0.3,
+  "patients": [
+    "karl01",
+    "karl02",
+    "karl04",
+    "karl06",
+    "karl08",
+    "karl17",
+    "karl19",
+    "karl20",
+    "karl24",
+    "patient_1",
+    "patient_10",
+    "patient_2",
+    "patient_3"
+  ],
+  "n": 13,
+  "residual_sd": 0.1802197173515092,
+  "collapse_range": [
+    23.131871314345563,
+    86.264370601656
+  ],
+  "created": "2026-12-03 09:20",
+  "fit_run": "fitE_on003",
+  "fitted": [
+    "q0",
+    "E"
+  ],
+  "E_bounds": [
+    160.0,
+    16000.0
+  ],
+  "configs": [
+    "configs/karl01.json",
+    "configs/karl02.json",
+    "configs/karl04.json",
+    "configs/karl06.json",
+    "configs/karl08.json",
+    "configs/karl17.json",
+    "configs/karl19.json",
+    "configs/karl20.json",
+    "configs/karl24.json",
+    "configs/patient_1.json",
+    "configs/patient_10.json",
+    "configs/patient_2.json",
+    "configs/patient_3.json"
+  ],
+  "q0": {
+    "a": -0.9675591841731827,
+    "b": 0.011075591007681155,
+    "residual_sd": 0.07726197688765547,
+    "r": 0.9470826942747398,
+    "n": 13
+  }
+}

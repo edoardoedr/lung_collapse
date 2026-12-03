@@ -1,26 +1,79 @@
 {
-  "_how": "The prediction rules of eurelaps_lung (the default; analysis/results.md 7d, 7f): written by main_calibrate.py (--make-default), read by config.py ({\"rule\": \"collapse\"}) and predict.estimate(). Another rule file: main_predict.py --params FILE, or the environment variable EURELAPS_RULES=FILE for a whole process.",
+  "_how": "The prediction rules of eurelaps_lung (the default since 0.3.0; analysis/results.md 7g): cohort fits fitE_on003 (FEM_v3: Netgen setups, hilum on the inflated lung, compression barrier phi from the CT with onset 0.03), leave-one-out loo_on003. Written by main_calibrate.py --make-default (here from calibration/E_v3_on003.json), read by config.py ({\"rule\": \"collapse\"}) and predict.estimate(). Another rule file: main_predict.py --params FILE, or the environment variable EURELAPS_RULES=FILE for a whole process.",
   "rule": "E",
-  "coef": [3.538, -0.012883],
-  "a": 3.538,
-  "b": -0.012883,
+  "coef": [
+    3.5182881202664187,
+    -0.013228663960596071
+  ],
+  "a": 3.5182881202664187,
+  "b": -0.013228663960596071,
   "tissue_density": 200.0,
+  "fit_tissue_density": [
+    200.0
+  ],
   "nu": 0.3,
-  "patients": ["karl01", "karl02", "karl04", "karl06", "karl08", "karl17", "karl19", "karl20", "karl24",
-               "patient_1", "patient_10", "patient_2", "patient_3"],
+  "patients": [
+    "karl01",
+    "karl02",
+    "karl04",
+    "karl06",
+    "karl08",
+    "karl17",
+    "karl19",
+    "karl20",
+    "karl24",
+    "patient_1",
+    "patient_10",
+    "patient_2",
+    "patient_3"
+  ],
   "n": 13,
-  "residual_sd": 0.158,
-  "collapse_range": [23.1, 86.3],
-  "fit_run": "fitE_netgen",
-  "mesher": "netgen",
-  "positions": ["supine", "supine"],
-  "created": "2026-11-18",
+  "residual_sd": 0.1802197173515092,
+  "collapse_range": [
+    23.131871314345563,
+    86.264370601656
+  ],
+  "created": "2026-12-03 09:20",
+  "fit_run": "fitE_on003",
+  "fitted": [
+    "q0",
+    "E"
+  ],
+  "E_bounds": [
+    160.0,
+    16000.0
+  ],
+  "configs": [
+    "configs/karl01.json",
+    "configs/karl02.json",
+    "configs/karl04.json",
+    "configs/karl06.json",
+    "configs/karl08.json",
+    "configs/karl17.json",
+    "configs/karl19.json",
+    "configs/karl20.json",
+    "configs/karl24.json",
+    "configs/patient_1.json",
+    "configs/patient_10.json",
+    "configs/patient_2.json",
+    "configs/patient_3.json"
+  ],
   "q0": {
-    "_how": "log10 q0 = a + b * collapse %, q0 = p0 / E of the same fits (fitE_netgen, server 2026-11-18: q0 from the table of analysis/results.md 7d, collapse % from each patient's collapsed lung); an estimate shown before a run, the run itself searches q0 (collapse % given) or takes p0",
-    "a": -0.9351,
-    "b": 0.010662,
-    "residual_sd": 0.053,
-    "r": 0.964,
-    "n": 13
-  }
+    "a": -0.9675591841731827,
+    "b": 0.011075591007681155,
+    "residual_sd": 0.07726197688765547,
+    "r": 0.9470826942747398,
+    "n": 13,
+    "_how": "log10 q0 = a + b * collapse %, q0 = p0 / E of the same fits (fitE_on003); an estimate shown before a run, the run itself searches q0 (collapse % given) or takes p0"
+  },
+  "mesher": "netgen",
+  "hilum": "inflated",
+  "barrier": {
+    "phi": "ct",
+    "onset": 0.03
+  },
+  "positions": [
+    "supine",
+    "supine"
+  ]
 }
