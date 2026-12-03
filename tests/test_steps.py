@@ -114,6 +114,25 @@ def test_forward_E_rule():
         E, ph["E_Pa_ct"], ph["p0_Pa_ct"])
 
 
+def test_find_q0_near_compression_limit():
+    """Volume search on a curve that flattens towards the compression limit (patient_2 with the
+    barrier: 0.144 reached in 15 solves against 0.137 with the secant from the origin)."""
+    from types import SimpleNamespace
+    fc = SimpleNamespace(volume_tol=0.005, max_search_solves=15)
+    lim, out = 0.125, []                    # through patient_2's last solves: q0 0.895 -> 0.148, 1.0 -> 0.144
+    for target in (0.137, 0.30, 0.60):
+        n = [0]
+
+        def solve(q):
+            n[0] += 1
+            return np.zeros(1), lim + (1.0 - lim) / (1.0 + q / 0.173) ** 2
+
+        q, _, rec = forward.find_q0(solve, target, 0.3, fc)
+        assert abs(rec["reached"] - target) <= fc.volume_tol, rec
+        out.append("%.3f in %d" % (target, n[0]))
+    return "ratio " + ", ".join(out) + " solves"
+
+
 def test_fit_recovers_parameters():
     """Synthetic target = a forward run; the fit of q0 and E must find the parameters back.
     E 960 / start 2000 at density 200 = the slopes of E 1200 / 2500 at 250 (the test before 2026-11-17)."""

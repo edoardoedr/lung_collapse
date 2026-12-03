@@ -106,7 +106,13 @@ def find_q0(solve, target, nu, fc):
         else:
             hi = (q, r)
         if hi is None:                                          # not bracketed yet: extrapolate, at most x2
+            # slope of the last two solves (the curve flattens near the compression limit, where the
+            # secant from the origin gives ever smaller steps), else the secant from the origin
+            prev = [h for h in history[:-1] if h[1] > target]
             slope = (lo[1] - 1.0) / lo[0] if lo[0] > 0 else -1.0 / K
+            if prev and lo[0] != prev[-1][0]:
+                local = (lo[1] - prev[-1][1]) / (lo[0] - prev[-1][0])
+                slope = local if local < 0 else slope
             q = min(lo[0] + (target - lo[1]) / slope, 2.0 * lo[0] + 0.05) if slope < 0 else 2.0 * lo[0] + 0.05
         else:
             qs = lo[0] + (target - lo[1]) * (hi[0] - lo[0]) / (hi[1] - lo[1])
