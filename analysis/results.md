@@ -13,7 +13,7 @@ ASSD = mean of fitted → target and target → fitted surface distance, free po
 - 16 patients, all with results (karl19 set up since the `as_triangles` fix, 5g).
 - Fits: `fitE_netgen` (q0 and E, ν 0.30, gravity supine, smooth-field wall, Netgen setups, hilum on the collapsed lung; 7d), same results as `fit_final` (gmsh setups, 5g) within mesh effects. 13 patients with E inside the bounds; karl10, karl18, karl23 at a bound (9).
 - Rule and leave-one-out: `calibration/E_netgen.json` (log₁₀ E = 3.5380 − 0.012883 × collapse %), run `loo_netgen`: ASSD leave-one-out median 6.45 mm, +0.09 mm over the fit (7d). It is the built-in rule (`eurelaps_lung/data/rules.json`), q0 rule in 7f.
-- Not run yet (NEXT.md): the calibration with the hilum on the inflated lung (as the prediction does, 7e), the compression barrier on the cohort (5k), the `ct` step on the server.
+- **Campaign v3 (2026-12-02, 7g):** inflated-lung hilum + compression barrier (onset 0.03), `FEM_v3_{HD,CZ}`, runs `fitE_on003` / `loo_on003`, rule `calibration/E_v3_on003.json` (3.5183 − 0.013229 × collapse %, 13 patients, leave-one-out +0.12 mm median over the fit, no failure). Candidate to replace the built-in rule.
 
 **Runs of the code before the 2026-11-16 rewrite** (hilum-only clamp, no registration; then karl19 stopped at `surface_mesh.clean_surface`, since fixed):
 
@@ -634,6 +634,24 @@ Per patient, ASSD of the fit [mm], no barrier → barrier (the others within 0.1
 - Without the barrier the fits compress elements to 1.5–3 % of their volume (φ 0.09–0.11): patient_2's better ASSD without it rests on impossible compressions.
 - patient_2 costs ~0.6 mm with either onset: the CT puts it almost entirely at the tissue limit (868 kg/m³), so the model must compress it nearly uniformly (to check on the J map of the fit).
 - Onset 0.03 keeps patient_2 inside the E bounds (the rule covers 23–86 % again) at 0.16–0.27 mm on karl19 / karl23; Newton converges with the narrower zone. Proposed for the calibration (user to decide): `main_calibrate.py ... --fit-run fitE_on003 --loo-run loo_on003 --set 'physics.barrier={"phi": "ct", "onset": 0.03}'`.
+
+**Calibration with onset 0.03** (user, 2026-12-02: onset 0.03 in the configs; `fitE_on003` / `loo_on003`, `calibration/E_v3_on003.json`; the first leave-one-out of patient_2 stopped at volume 0.144 for 0.137 in 15 solves, `forward.find_q0` fixed, leave-one-out rerun with `--skip-fit`):
+
+| | v2 Netgen | v3, no barrier | v3, barrier onset 0.1 | **v3, barrier onset 0.03** |
+|---|---|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5380, −0.012883 | 3.4518, −0.011134 | 3.5646, −0.014643 | **3.5183, −0.013229** |
+| E at 25 / 50 / 75 % [Pa] | 1644 / 783 / 373 | 1492 / 785 / 413 | 1585 / 678 / 290 | 1540 / 719 / 336 |
+| residual sd / slope error rms (log₁₀) | 0.158 / 0.172 | 0.183 / 0.198 | 0.194 / 0.215 | 0.180 / 0.195 |
+| q0 rule a, b | −0.9351, 0.010662 | −0.9754, 0.011288 | −1.0132, 0.012348 | −0.9676, 0.011076 |
+| patients in the rule (collapse range) | 13 (23–86 %) | 13 (23–86 %) | 12 (23–65 %) | 13 (23–86 %) |
+| ASSD fit median / mean [mm] | 6.36 / 7.19 | 6.36 / 7.16 | 6.23 / 6.90 (12) | 6.36 / 7.15 |
+| ASSD leave-one-out median / mean [mm] | 6.45 / 7.38 | 6.57 / 7.33 | 6.56 / 7.19 (12) | 6.58 / 7.38 |
+| LOO − fit median / mean / max [mm] | +0.09 / +0.19 / +0.78 | +0.07 / +0.18 / +0.69 | +0.20 / +0.29 / +1.13 | +0.12 / +0.23 / +0.95 (karl02) |
+| leave-one-out failures | 0 | 0 | patient_2 | 0 |
+
+- All 16 leave-one-out predictions converge; patient_2 85.9 % for 86.3 %, ASSD 9.93 vs 9.92 of its fit. The three at the E bound as before: karl10 +1.74, karl18 +2.31, karl23 +6.03 mm.
+- Against v2 (collapsed-lung hilum, no barrier) the prediction costs the same on the mean (7.38 mm) and ~0.1 mm on the median; the rule is a little more scattered (sd 0.180 vs 0.158), mostly through karl17's hilum. In exchange the model respects the compression limit (J_min 0.10–0.12 on the patients where it acts, 0.015–0.03 without it) and uses the hilum the prediction can compute.
+- Candidate for the built-in rule (NEXT.md): `calibration/E_v3_on003.json`.
 
 ## 8. Evidence behind the design choices
 

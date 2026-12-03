@@ -56,10 +56,13 @@ def test_imports_without_optional_libraries():
     return "%d modules with %s blocked" % (len(PREDICTION_MODULES), ", ".join(OPTIONAL))
 
 
-def filled(out, **extra):
+def filled(out, ct=True, **extra):
+    """The defaults filled for karl04; ct: with the CT values the barrier needs (emphysema no, 180 kg/m3)."""
     cfg = predict.default_config()
     cfg.update(patient="karl04", data_dir=".", output_dir=str(out),
                inputs={"inflated": "lung.vtk", "collapsed": None, "structures": {}}, **extra)
+    if ct:
+        cfg["physics"].update(emphysema=False, ct_density=180.0)
     return cfg
 
 
@@ -73,7 +76,10 @@ def test_default_config():
     assert cfg.solver.core == "torch" and cfg.solver.options["device"] == "cpu"
     assert cfg.solver.options["linear_solver"] == "scipy" and cfg.collapse.sequence_frames == 30
     assert cfg.hilum.lung == cfg.inflated and cfg.source is None and cfg.raw["patient"] == "karl04"
-    return "E %.0f Pa at 40 %%, hilum on the inflated lung, torch cpu + SuperLU" % E
+    b = ph.barrier
+    assert b["source"] == "ct" and b["onset"] == 0.03 and abs(b["phi"] - 180.0 / 1050) < 1e-12
+    return "E %.0f Pa at 40 %%, hilum on the inflated lung, barrier phi %.3f onset 0.03, torch cpu + SuperLU" % (
+        E, b["phi"])
 
 
 def test_defaults_match_template():
@@ -130,21 +136,23 @@ def test_drive_by_pressure():
 
 
 def test_emphysema_and_barrier():
-    """The Slicer inputs: emphysema yes / no, CT density and emphysema volume, the barrier from them."""
+    """The Slicer inputs: emphysema yes / no, CT density and emphysema volume, the barrier from them
+    (always on: part of the calibrated model)."""
     from eurelaps_lung import ct
     base = predict.pressure_overrides(1600.0, 1200.0) + predict.E_overrides(1200.0)
     ph = load_config(filled("/tmp/x"), base + predict.ct_overrides(True, 180.0, 20.0, True)).physics
+    assert ph.barrier["onset"] == 0.03                            # barrier=True keeps the calibrated barrier
     assert ph.emphysema is True and ph.ct_density == 180.0 and ph.ct_emphysema == 20.0
     assert abs(ph.barrier["phi"] - ct.barrier_phi(180.0, True, 20.0)) < 1e-12
     assert abs(ph.barrier["phi"] - (180 / 1050 + 0.54 * 0.20)) < 1e-12
     no = load_config(filled("/tmp/x"), base + predict.ct_overrides(False, 180.0, 20.0, True)).physics
     assert abs(no.barrier["phi"] - 180 / 1050) < 1e-12                  # emphysema no: the index is ignored
     try:
-        load_config(filled("/tmp/x"), base + predict.ct_overrides(None, 180.0, 20.0, True))
+        load_config(filled("/tmp/x", ct=False), base + predict.ct_overrides(None, 180.0, 20.0))
         raise AssertionError("the barrier without physics.emphysema must fail")
     except ValueError:
         pass
-    pend = load_config(filled("/tmp/x"), base + predict.ct_overrides(True, None, None, True))
+    pend = load_config(filled("/tmp/x", ct=False), base + predict.ct_overrides(True))
     assert pend.physics.barrier["pending"]                        # waits for the `ct` step
     try:
         pend.solver_options()
@@ -154,9 +162,20 @@ def test_emphysema_and_barrier():
     from eurelaps_lung.config import resolve_barrier
     pend.physics.ct_density, pend.physics.ct_emphysema = 180.0, 20.0
     assert abs(resolve_barrier(pend.physics)["phi"] - ph.barrier["phi"]) < 1e-12
-    off = load_config(filled("/tmp/x"), base + predict.ct_overrides(True, 180.0, 20.0, None)).physics
-    assert off.barrier is None
-    return "phi %.3f with emphysema, %.3f without; missing inputs refused" % (ph.barrier["phi"], no.barrier["phi"])
+    try:
+        predict.ct_overrides(True, 180.0, 20.0, False)
+        raise AssertionError("barrier=False must be refused")
+    except ValueError as e:
+        assert "calibrated model" in str(e)
+    # no CT values and no inputs.ct: refused by run() before the geometry is built
+    try:
+        predict.run(filled("/tmp/x", ct=False), collapse=40.0, emphysema=True)
+        raise AssertionError("a prediction without the CT values must fail")
+    except ValueError as e:
+        assert "inputs.ct" in str(e) and "ct_density" in str(e) and "ct_emphysema" in str(e), e
+    assert predict.ct_missing(load_config(filled("/tmp/x"), base)) is None
+    return "phi %.3f with emphysema, %.3f without; missing inputs and barrier off refused" % (
+        ph.barrier["phi"], no.barrier["phi"])
 
 
 def test_run_driven_by_pressure():

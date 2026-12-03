@@ -5,8 +5,8 @@ errors against it are reported. The entry point of main_predict.py and of the 3D
     python -m eurelaps_lung.predict --config work/config.json --collapse 40 [--frames 30]
     python -m eurelaps_lung.predict --config work/config.json --collapse target      # validation
     python -m eurelaps_lung.predict --config work/config.json --p0 330 --E 1300      # pressure given
-    python -m eurelaps_lung.predict --config work/config.json --p0 1600 --E 1200 --barrier \
-        --emphysema yes --ct-density 180 --ct-emphysema 20                          # surgery, 12 mmHg
+    python -m eurelaps_lung.predict --config work/config.json --p0 1600 --E 1200 \
+        --emphysema yes --ct-density 180 --ct-emphysema 20                          # surgery, 12 mmHg, no inputs.ct
     python -m eurelaps_lung.predict --estimate --collapse 40       # what the rules expect (no run, no config)
     python -m eurelaps_lung.predict --estimate --p0 330 --E 1300
 
@@ -14,11 +14,11 @@ Python:
     from eurelaps_lung import predict
     cfg = predict.default_config()            # the prediction defaults (eurelaps_lung/data/predict_default.json)
     cfg.update(patient="p1", data_dir="/work/p1", output_dir="/work/p1/out",
-               inputs={"inflated": "lung.vtk", "collapsed": None,
+               inputs={"inflated": "lung.vtk", "collapsed": None, "ct": "ct.nii.gz",
                        "structures": {"airways": "airways.vtk", "arteries": "arteries.vtk", "veins": "veins.vtk"}})
-    summary = predict.run(cfg, collapse=40, frames=30)        # collapse % given: E from the rule, q0 searched
-    summary = predict.run(cfg, p0=330, E=1300)                # pressure given: the collapse % is the result
-    summary = predict.run(cfg, p0=1600, E=1200, barrier=True, emphysema=True, ct_density=180, ct_emphysema=20)
+    summary = predict.run(cfg, collapse=40, emphysema=False, frames=30)   # collapse % given: E from the rule
+    summary = predict.run(cfg, p0=330, E=1300, emphysema=True)           # pressure given: the collapse % is the result
+    summary = predict.run(cfg, p0=1600, E=1200, emphysema=True, ct_density=180, ct_emphysema=20)   # CT values given
     predict.estimate(collapse=40)    # {collapse_percent, E_Pa, p0_Pa, q0, ...}: the rules' expectation
     predict.estimate(p0=330, E=1300)
     predict.rules()                  # the rules in use (eurelaps_lung/data/rules.json or $EURELAPS_RULES)
@@ -37,9 +37,12 @@ Parameters (later ones win):
   emphysema        True / False: does the CT show emphysema (the user's reading; physics.emphysema)
   ct_density       [kg/m3] density of the inflated lung on the CT (physics.ct_density; eurelaps_lung.ct.inflated_lung)
   ct_emphysema     [%] its emphysema volume, LAA%-950 (physics.ct_emphysema; the same function)
-  barrier          True: the compression limit J >= phi, phi = ct_density / 1050 [+ 0.54 ct_emphysema / 100
-                   if emphysema] (physics.barrier {"phi": "ct"}; needs ct_density and emphysema). Needed for
-                   surgical pressures (p0 1600 Pa = 12 mmHg); METHODOLOGY.md 3.4.1
+  barrier          the compression limit J >= phi, phi = ct_density / 1050 [+ 0.54 ct_emphysema / 100 if
+                   emphysema] (physics.barrier {"phi": "ct", "onset": 0.03}; METHODOLOGY.md 3.4.1) is part of
+                   the calibrated model (since 0.3.0: the rules were fitted with it), so it is always on: a
+                   prediction needs emphysema (yes / no) and the CT values, from inputs.ct (the `ct` step) or
+                   given (ct_density, and ct_emphysema when emphysema is yes). True is accepted (no change);
+                   False is refused (research only: overrides ["physics.barrier=null"], not the calibrated model)
   overrides        ["section.key=value", ...], any config key
 Without params / from_fit, E is the config's physics.E_Pa: in the defaults the rule {"rule": "collapse"}
 of the rule file in use (eurelaps_lung/data/rules.json, or $EURELAPS_RULES).
@@ -137,9 +140,25 @@ def ct_overrides(emphysema=None, ct_density=None, ct_emphysema=None, barrier=Non
         if not 0.0 <= ct_emphysema <= 100.0:
             raise ValueError("ct_emphysema: LAA%-950 in [0, 100] %")
         out.append("physics.ct_emphysema=%.6g" % float(ct_emphysema))
-    if barrier is not None:
-        out.append('physics.barrier=%s' % ('{"phi": "ct"}' if barrier else "null"))
+    if barrier is False:
+        raise ValueError("the compression barrier is part of the calibrated model (its rules were fitted with it): "
+                         "it cannot be switched off in a prediction (research only: overrides physics.barrier=null)")
     return out
+
+
+def ct_missing(cfg):
+    """What a prediction still needs for its compression barrier (None: nothing): the CT values come from
+    inputs.ct (the `ct` step, output_dir/ct/ct_values.json) or are given."""
+    b = cfg.physics.barrier
+    if b is None or not b.get("pending"):
+        return None
+    if cfg.ct is not None:
+        return None                                             # the `ct` step measures them
+    ph = cfg.physics
+    need = (["ct_density"] if ph.ct_density is None else []) + (
+        ["ct_emphysema (LAA%-950)"] if ph.emphysema and ph.ct_emphysema is None else [])
+    return ("the prediction needs the CT values for the compression barrier (part of the calibrated model): "
+            "give inputs.ct (the CT of the inflated lung: the `ct` step measures them), or %s" % " and ".join(need))
 
 
 def lung_extent(cfg):
@@ -173,8 +192,9 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     config: path of a JSON config, or a dict (e.g. default_config() filled in; relative data_dir /
     output_dir are then taken from base_dir, default the current folder). collapse (a % or "target") or
     p0 [Pa]: how the collapse is driven; E [Pa]: E given instead of the config's (needed with p0 when the
-    config has the E rule). emphysema (True / False, the user's reading of the CT), ct_density, ct_emphysema,
-    barrier (True = compression limit from them): see the module docstring."""
+    config has the E rule). emphysema (True / False, the user's reading of the CT: required), ct_density,
+    ct_emphysema (from inputs.ct when not given): the compression barrier, always on (barrier=False is
+    refused); see the module docstring."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")
     if p0 is not None and collapse is not None:
@@ -189,7 +209,13 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     overrides = (list(overrides) + pressure_overrides(p0, E) + E_overrides(E)
                  + ct_overrides(emphysema, ct_density, ct_emphysema, barrier))
     cfg = load_config(config, base + coll + overrides, base_dir=base_dir)
+    missing = ct_missing(cfg)
+    if missing:
+        raise ValueError(missing)                               # before minutes of geometry
     start(cfg, log_name, overrides)
+    if cfg.physics.barrier is None:
+        log.warning("no compression barrier (physics.barrier null): not the calibrated model, the rules were "
+                    "fitted with it")
 
     if target and cfg.collapsed is None:
         raise ValueError("collapse 'target' needs inputs.collapsed (the collapsed lung)")
@@ -269,11 +295,10 @@ def main(argv=None):
                        help="collapse %% (100 * (1 - V_collapsed / V_inflated)), or 'target' = that of inputs.collapsed")
     drive.add_argument("--p0", type=float, metavar="PA", help="released pressure p0 [Pa]: the collapse %% is the result")
     ap.add_argument("--E", type=float, metavar="PA", help="E [Pa] instead of the config's (needed with --p0 and the E rule)")
-    ap.add_argument("--emphysema", choices=("yes", "no"), help="does the CT show emphysema (your reading)")
+    ap.add_argument("--emphysema", choices=("yes", "no"),
+                    help="does the CT show emphysema (your reading; needed unless the config sets physics.emphysema)")
     ap.add_argument("--ct-density", type=float, metavar="KG_M3", help="density of the inflated lung on the CT")
     ap.add_argument("--ct-emphysema", type=float, metavar="PERCENT", help="emphysema volume on the CT, LAA%%-950")
-    ap.add_argument("--barrier", action="store_true",
-                    help="compression limit from the CT values (needed for surgical pressures, e.g. --p0 1600)")
     ap.add_argument("--estimate", action="store_true",
                     help="print the rules' estimate (E, p0, collapse %%) for --collapse or --p0 --E, and exit")
     src = ap.add_mutually_exclusive_group()
@@ -305,7 +330,7 @@ def main(argv=None):
         run(args.config, collapse=collapse, params=args.params, from_fit=args.from_fit, frames=args.frames,
             run_name=args.run, steps=args.steps, overrides=args.set, p0=args.p0, E=args.E,
             emphysema=None if args.emphysema is None else args.emphysema == "yes", ct_density=args.ct_density,
-            ct_emphysema=args.ct_emphysema, barrier=True if args.barrier else None)
+            ct_emphysema=args.ct_emphysema)
     except ValueError as e:
         sys.exit(str(e))
 

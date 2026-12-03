@@ -198,7 +198,7 @@ $$
 | $A$ | wall margin | 5 mm | fixed |
 | $k$, $e$ | wall penalty stiffness and onset width | 20 $E$/mm, 0.5 mm | fixed (numerical) |
 | $\sigma$ | smoothing of the wall field | 3 mm | fixed (numerical) |
-| $\phi$ | smallest volume fraction (tissue + trapped air), section 3.4.1 | $\bar\rho_0/\rho_t + r f_e$, per patient from the CT | off by default (`physics.barrier`) |
+| $\phi$ | smallest volume fraction (tissue + trapped air), section 3.4.1 | $\bar\rho_0/\rho_t + r f_e$, per patient from the CT | on in the calibration and in the prediction (since 0.3.0, `physics.barrier`) |
 | $\rho_t$, $r$, $f_e$ | airless tissue density; trapped fraction of the emphysematous air; emphysematous air fraction (LAA%−950) | 1050 kg/m³; 0.54 (cohort); CT | with the barrier |
 | $\kappa$, $\delta$ | barrier stiffness and onset width | 1; 0.03 in the cohort calibration (0.1 the code default) | fixed: δ 0.1 kept patient_2 (J 0.138 observed, φ 0.114) from its observed volume (analysis/results.md 7g) |
 
