@@ -15,13 +15,8 @@ pressure on the surface / E  =  q0  +  γ (h − h_mean),      γ = density · g
 | density | `physics.tissue_density` | mean density of the inflated lung in the model [kg/m³] (200: the pleural gradient 0.2 cmH₂O/cm / g) |
 | CT density | `physics.ct_density` | the same measured on the CT, report only: E and p0 also given rescaled to it |
 | emphysema | `physics.emphysema`, `physics.ct_emphysema` | yes / no, your reading of the CT; and its volume, LAA%−950 [%] from the CT (used by the barrier when yes) |
-<<<<<<< ours
 | compression limit | `physics.barrier` | the lung cannot lose more volume than its air that can leave: J ≥ φ = tissue + trapped emphysematous air (from the CT). Part of the calibrated model (since 0.3.0, onset 0.03): always on in a prediction, so a prediction needs `physics.emphysema` and the CT (`inputs.ct`) or its values |
-| position | `physics.gravity` | patient position in the inflated CT and during the collapse (sets "up": h) |
-=======
-| compression limit | `physics.barrier` | the lung cannot lose more volume than its air that can leave: J ≥ φ = tissue + trapped emphysematous air (from the CT); `null` = none. Needed for surgical pressures (12 mmHg) |
 | position | `physics.gravity` | patient position in the inflated CT and during the collapse (sets "up": h); a different collapse position (lateral, prone) = the patient turned with the lung inflated, then collapsed (`turn`, METHODOLOGY.md 3.3) |
->>>>>>> theirs
 | q0 | `physics.collapse` | uniform pressure / E: it sets how much the lung collapses. Given as `q0`, as `p0_Pa`, or as the `volume_ratio` to reach |
 | wall | `fem_setup.wall`, `physics.wall` | the chest cavity the lung may not leave |
 
