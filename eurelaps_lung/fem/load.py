@@ -12,9 +12,12 @@ p / E on a free surface triangle t (METHODOLOGY.md):
   s_a xi  optional free slopes along anatomical axes (diagnostic), xi normalised like hn
   delta_k optional p/E per Ward region (diagnostic); it then replaces q0
 
-and, when the collapse position e_B differs from the reference one e_A, the body force
-gamma (e_B - e_A) per unit reference volume = s_g (e_B - e_A) / L: the solver gets the direction
-(e_B - e_A) / L once (body_direction) and the magnitude s_g at every solve.
+e_A is the direction of gravity whose pleural gradient is released (physics.gravity "gradient"): that
+of the collapse position e_B when the patient was turned with the lung inflated (gravity.turn
+"inflated", the default), that of the CT when turned while collapsing ("collapsing"). In the second
+case, when e_B differs from e_A, the body force gamma (e_B - e_A) per unit reference volume
+= s_g (e_B - e_A) / L: the solver gets the direction (e_B - e_A) / L once (body_direction) and the
+magnitude s_g at every solve. Same position (supine -> supine): the two are the same load.
 
 A Level is one parametrisation x -> (q per triangle, body magnitude, nu): the parameters marked
 "fit" in the config, plus the perturbation. The fit runs the levels in order (coarse -> fine).
@@ -132,7 +135,9 @@ class LoadModel:
         self.hn, self.extent, self.body_direction = np.zeros(T), None, np.zeros(3)
         self.rho_g = ph.tissue_density * RHO_G                    # Pa per mm
         if ph.gravity is not None:
-            eA, eB = np.array(ph.gravity["reference"]), np.array(ph.gravity["collapse"])
+            # eA: the direction of the released pleural gradient. turn "inflated": that of the collapse
+            # position (eA = eB, no body force); "collapsing": that of the CT (+ body force)
+            eA, eB = np.array(ph.gravity["gradient"]), np.array(ph.gravity["collapse"])
             h = -self.C @ eA
             h = h - np.average(h[self.free], weights=self.area[self.free])
             self.extent = float(np.ptp(h[self.free]))
@@ -294,7 +299,8 @@ class LoadModel:
         if ph.gravity is not None:
             s = vals.get("gravity_slope", self.slope_of_E(ph.E_Pa.value))
             out["gravity"] = dict(reference=list(ph.gravity["reference"]), collapse=list(ph.gravity["collapse"]),
-                                  positions=list(ph.gravity["names"]), extent_mm=self.extent,
+                                  positions=list(ph.gravity["names"]), turn=ph.gravity["turn"],
+                                  gradient=list(ph.gravity["gradient"]), extent_mm=self.extent,
                                   gamma_pE_per_mm=s / self.extent, slope_pE=s, rho_g_Pa_per_mm=self.rho_g,
                                   body_force=self.has_body)
         else:

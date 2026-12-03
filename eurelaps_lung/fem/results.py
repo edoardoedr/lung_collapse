@@ -118,7 +118,9 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
 
     g = ph.get("gravity")
     log.info("physics: E %.0f Pa, p0 %.0f Pa (q0 %.3f), nu %.3f%s; fitted: %s", E, ph["p0_Pa"], ph["q0"], ph["nu"],
-             ", gravity %s -> %s: slope %.3f p/E over %.0f mm" % (*g["positions"], g["slope_pE"], g["extent_mm"])
+             ", gravity %s -> %s%s: slope %.3f p/E over %.0f mm" % (
+                 *g["positions"], "" if g["reference"] == g["collapse"] else " (turned %s)" % g.get("turn"),
+                 g["slope_pE"], g["extent_mm"])
              if g else ", no gravity", ", ".join(ph["fitted"]) or "nothing")
     if ph.get("E_rule"):
         r = ph["E_rule"]

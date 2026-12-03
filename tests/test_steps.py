@@ -48,8 +48,9 @@ def summary(cfg):
 
 
 def test_load_model():
-    """Levels: q and its Jacobian pieces, gravity slope, positions."""
-    cfg = config(['physics.E_Pa={"fit":true,"init":1700}', 'physics.gravity={"reference":"supine","collapse":"left_lateral"}'])
+    """Levels: q and its Jacobian pieces, gravity slope, positions (turned while collapsing: body force)."""
+    cfg = config(['physics.E_Pa={"fit":true,"init":1700}',
+                  'physics.gravity={"reference":"supine","collapse":"left_lateral","turn":"collapsing"}'])
     if cfg is None:
         return "skipped"
     p = W.problem()
@@ -78,6 +79,48 @@ def test_load_model():
     x0 = lv.x0_from(m.start_q_tri(), 0.4, m.area)
     assert np.allclose(x0, [0.3, m.slope_of_E(1700.0)])   # default q0 start 0.3
     return "E of slope 0.3: %.0f Pa; resultant = weight along the collapse position" % E
+
+
+def gravity_load(p, gravity, E=1000.0):
+    """(q per triangle, body magnitude, body direction, model) of a forward level with this physics.gravity."""
+    cfg = config(["physics.E_Pa=%r" % E, "physics.gravity=%s" % json.dumps(gravity), 'physics.collapse={"q0":0.4}'])
+    m = LoadModel(cfg.physics, p)
+    lv = m.forward_level()
+    x = np.full(lv.P, 0.4)
+    return lv.q_tri(x), lv.body(x), m.body_direction, m
+
+
+def test_turn():
+    """physics.gravity.turn: supine -> supine is the same load in both modes (and without the key); turned
+    with the lung inflated (the default) = the collapse position's gradient, no body force, the weight along it."""
+    p = W.problem()
+    if p is None:
+        return "skipped"
+    sup = [gravity_load(p, g) for g in ({"reference": "supine", "collapse": "supine"},
+                                        {"reference": "supine", "collapse": "supine", "turn": "inflated"},
+                                        {"reference": "supine", "collapse": "supine", "turn": "collapsing"}, "supine")]
+    for q, body, d, m in sup[1:]:
+        assert np.array_equal(q, sup[0][0], equal_nan=True) and body == sup[0][1] == 0.0 and not m.has_body
+    for pos, e in (("left_lateral", [1.0, 0.0, 0.0]), ("right_lateral", [-1.0, 0.0, 0.0]), ("prone", [0.0, -1.0, 0.0])):
+        q, body, d, m = gravity_load(p, {"reference": "supine", "collapse": pos})
+        q2, body2, _, m2 = gravity_load(p, {"reference": pos, "collapse": pos})
+        assert np.array_equal(q, q2, equal_nan=True) and not m.has_body and body == body2 == 0.0 and m.extent == m2.extent
+        qc, _, dc, mc = gravity_load(p, {"reference": "supine", "collapse": pos, "turn": "collapsing"})
+        assert mc.has_body and np.allclose(dc * mc.extent, np.array(e) - [0.0, 1.0, 0.0])
+        # resultant of the gravity term on the whole closed surface: the weight along the collapse position
+        X = p.reference
+        n = np.cross(X[p.tris[:, 1]] - X[p.tris[:, 0]], X[p.tris[:, 2]] - X[p.tris[:, 0]]) / 2
+        hc = -(X[p.tris].mean(1) @ np.array(e))
+        from eurelaps_lung.fem.geometry import signed_volume
+        gamma, V = m.slope_of_E(1000.0) / m.extent, signed_volume(X, p.tris)
+        total = -(gamma * (hc - hc.mean()))[:, None] * n
+        assert np.allclose(total.sum(0), gamma * V * np.array(e), atol=1e-9 * gamma * V)
+    try:
+        config(['physics.gravity={"reference":"supine","collapse":"prone","turn":"later"}'])
+        raise AssertionError("turn 'later' accepted")
+    except ValueError:
+        pass
+    return "supine identical in both modes; lateral / prone turned inflated = the collapse position's gradient, no body force"
 
 
 def test_forward_volume_ratio():

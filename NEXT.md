@@ -14,7 +14,6 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
   - C2: the model's collapsed density ρ̄₀ / J by antero-posterior thirds against the CT (results 5e: posterior / anterior 1.1–2.4).
   - C3: surgery, `--p0 1600` (12 mmHg), supine and lateral decubitus (operated side up: `left_lateral` for a right lung), E 0.7 / 1.2 / 2 kPa, on karl06, karl04, karl08, patient_2: convergence, final volume against φ, shape against E. If the shape hardly depends on E, the pressure-driven mode uses one E (~1.2 kPa). Commands ready (2026-12-03), not run.
   - C4: karl08, karl17 with `physics.emphysema=false`: how much the trapped air changes the final volume.
-- [ ] The regions fit with the new code (only to reproduce old results).
 
 ## Data
 

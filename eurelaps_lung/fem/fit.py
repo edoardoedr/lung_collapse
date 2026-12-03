@@ -81,8 +81,9 @@ def describe_load(model, ph):
     g = ph.gravity
     if g is None:
         return "no gravity"
-    return ("gravity %s -> %s, extent %.0f mm, slope %.3f p/E at E %.0f Pa%s"
-            % (*g["names"], model.extent, model.slope_of_E(ph.E_Pa.value), ph.E_Pa.value,
+    turn = "" if g["reference"] == g["collapse"] else " (turned %s)" % g["turn"]
+    return ("gravity %s -> %s%s, extent %.0f mm, slope %.3f p/E at E %.0f Pa%s"
+            % (*g["names"], turn, model.extent, model.slope_of_E(ph.E_Pa.value), ph.E_Pa.value,
                " (+ body force)" if model.has_body else ""))
 
 
