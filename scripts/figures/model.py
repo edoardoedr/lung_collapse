@@ -197,7 +197,7 @@ for x, t in zip(cols, ("symbol", "meaning", "config key", "default")):
 o.append('<line x1="34" y1="%g" x2="726" y2="%g" stroke="#b4b2ab" stroke-width="0.8"/>' % (T0 + 50, T0 + 50))
 rows = [(sub("q_0 = p_0 / E"), "uniform pressure released: sets the collapse %", "physics.collapse", "fitted, start 0.3"),
         ("E", "effective stiffness of the lung tissue", "physics.E_Pa", "1360 Pa, or E(collapse %)"),
-        ("ν", "compressibility (the lung loses air)", "physics.material.nu", "0.30"),
+        ("ν", "compressibility (the lung loses air)", "physics.materials.parenchyma.nu", "0.30"),
         ("ρ̄", "mean density of the inflated lung (model)", "physics.tissue_density", "200 kg/m³ (ρ̄g 1.96 Pa/mm)"),
         (sub("ρ̄_{CT}"), "the same measured on the CT", "physics.ct_density", "per patient, median 163 kg/m³"),
         (sub("ε, f_e"), "emphysema: yes / no (user); its volume (CT LAA%)", "physics.(ct_)emphysema", "per patient"),

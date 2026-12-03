@@ -21,12 +21,14 @@ from .load import LoadModel
 from .problem import CollapseProblem
 from .results import write_run
 from .sequence import make_sequence
+from . import structures
 
 log = logging.getLogger(__name__)
 
 
 def run(cfg):
     problem = CollapseProblem.load(cfg.setup_dir / "problem.npz")
+    structures.load(cfg, problem)                               # the tumour: checked before solving
     ph, fc = cfg.physics, cfg.collapse
     model = LoadModel(ph, problem, hilum_position(cfg))
     level = model.forward_level()

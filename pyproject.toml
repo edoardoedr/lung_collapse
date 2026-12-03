@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "eurelaps-lung"
-version = "0.3.1"
+version = "0.4.0"
 description = "FEM model of lung collapse (pneumothorax): from segmented lung surfaces to the predicted collapsed lung"
 readme = "README.md"
 requires-python = ">=3.10"
+license = {text = "Apache-2.0"}
 # The default install is the prediction path (geometry -> hilum -> fem_setup -> collapse) minus the two
 # libraries a host may already provide:
 #   vtk    3D Slicer has its own VTK: never pip-install vtk into Slicer -> extra [vtk] elsewhere

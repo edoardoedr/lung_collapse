@@ -9,6 +9,9 @@ Output, output_dir/runs/<run_name>/sequence/ (self-contained: copy the folder to
   volume_000.vtk ...          volume frames (volume=True)
   collapse.pvd                ParaView: open, Apply, Play (time = load fraction)
   target.vtp, hilum_anchor.mrk.json
+  tumour_000.vtp ...          with inputs.tumour: the tumour per frame (fem/structures.py), its centroid path
+  tumour_path.vtp,            (polyline) and per frame the centroid, its displacement, depth below the
+  tumour_track.csv            pleura, closest pleura point (LPS mm) and the collapse % of the lung
   load_collapse_in_slicer.py  then, on the Slicer machine, one command:
                                   Slicer --python-script <folder>/load_collapse_in_slicer.py
                               (or in Slicer's Python console: p = r'<that file>'; exec(open(p).read(), {'__file__': p}))
@@ -25,6 +28,7 @@ import numpy as np
 from ..data_io import write_surface
 from .geometry import WallDistance, polydata
 from .problem import CollapseProblem
+from . import structures
 
 log = logging.getLogger(__name__)
 
@@ -38,12 +42,13 @@ def make_sequence(cfg, frames=30, mode="fem", volume=False, fps=8.0, solver=None
     with np.load(state_path) as b:
         q, nu, labels, Us_best = b["q"], float(b["nu"]), b["tri_labels"], b["surface_displacement"]
         body, body_dir, sign = float(b["body"]), b["body_direction"], float(b["pressure_sign"])
+        U_final = b["solver_state"] if "solver_state" in b.files else None
     E = json.loads((cfg.run_dir / "summary.json").read_text())["physics"]["E_Pa"]
     X_ref, tris = problem.reference, problem.tris
     target_surf = WallDistance(*problem.target_surface) if problem.has_target else None
     out = cfg.run_dir / "sequence"
     out.mkdir(parents=True, exist_ok=True)
-    for old in list(out.glob("frame_*.vtp")) + list(out.glob("volume_*.vtk")):
+    for old in list(out.glob("frame_*.vtp")) + list(out.glob("volume_*.vtk")) + list(out.glob("tumour_*")):
         old.unlink()
     lams = np.linspace(0.0, 1.0, frames + 1)
     log.info("%s: %d frames, mode %s, nu=%.3f, mean p=%.0f Pa", cfg.patient, len(lams), mode, nu, q.mean() * E)
@@ -101,6 +106,8 @@ def make_sequence(cfg, frames=30, mode="fem", volume=False, fps=8.0, solver=None
             except NotImplementedError:
                 pass
 
+    structures.write_frames(cfg, problem, out, lams, seq, U_final)     # the tumour per frame
+
     with open(out / "collapse.pvd", "w") as f:
         f.write('<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n <Collection>\n')
         for lam, n in zip(lams, names):
@@ -129,7 +136,8 @@ or, in Slicer's Python console:
 (plain exec(open(...).read()) does not tell the script where it is)
 
 Loads the frames as a sequence (coloured by displacement), the target as a grey wireframe
-("LungCollapse_target") and the hilum spheres, switches to the 3D view and starts playing. Files are looked up next to this
+("LungCollapse_target"), the hilum spheres and, when there is one, the tumour (green, its centroid as a
+yellow point and its path as a green line, played with the lung), switches to the 3D view and starts playing. Files are looked up next to this
 script, so the folder can be copied anywhere.
 """
 import os
@@ -153,6 +161,45 @@ def _folder():
                        "p = r'<path>/load_collapse_in_slicer.py'; exec(open(p).read(), {'__file__': p})" %% FALLBACK)
 
 
+def _load_tumour(folder, browser):
+    """The tumour frames and its centroid (tumour_track.csv) as sequences in the same browser."""
+    if not os.path.isfile(os.path.join(folder, "tumour_000.vtp")):
+        return []
+    tseq = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSequenceNode", "LungCollapse_tumour_seq")
+    tseq.SetIndexName("load")
+    tseq.SetIndexUnit("%%")
+    cseq = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSequenceNode", "LungCollapse_tumour_centroid_seq")
+    cseq.SetIndexName("load")
+    cseq.SetIndexUnit("%%")
+    rows = []
+    track = os.path.join(folder, "tumour_track.csv")
+    if os.path.isfile(track):
+        with open(track) as f:
+            head = f.readline().strip().split(",")
+            rows = [dict(zip(head, map(float, line.split(",")))) for line in f if line.strip()]
+    for i in range(N_FRAMES):
+        key = "%%.1f" %% (100.0 * i / max(N_FRAMES - 1, 1))
+        node = slicer.util.loadModel(os.path.join(folder, "tumour_%%03d.vtp" %% i))
+        tseq.SetDataNodeAtValue(node, key)
+        slicer.mrmlScene.RemoveNode(node)
+        if i < len(rows):
+            r = rows[i]
+            m = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLMarkupsFiducialNode")
+            m.AddControlPoint([-r["centroid_L"], -r["centroid_P"], r["centroid_S"]])   # LPS -> RAS
+            m.SetNthControlPointLabel(0, "tumour %%.0f mm" %% r["disp_mm"])
+            cseq.SetDataNodeAtValue(m, key)
+            slicer.mrmlScene.RemoveNode(m)
+    browser.AddSynchronizedSequenceNode(tseq)
+    out = [("LungCollapse_tumour", (0.1, 0.8, 0.2))]
+    if cseq.GetNumberOfDataNodes():
+        browser.AddSynchronizedSequenceNode(cseq)
+        out.append(("LungCollapse_tumour_centroid", (1.0, 1.0, 0.0)))
+    else:
+        slicer.mrmlScene.RemoveNode(cseq)
+    print("tumour: %%d frames%%s" %% (tseq.GetNumberOfDataNodes(), ", centroid and its path (green line)" if rows else ""))
+    return out
+
+
 def load_collapse():
     folder = _folder()
     scene = slicer.mrmlScene                                    # reload cleanly: only our own nodes
@@ -171,6 +218,7 @@ def load_collapse():
 
     browser = slicer.mrmlScene.AddNewNodeByClass("vtkMRMLSequenceBrowserNode", "LungCollapse_browser")
     browser.AddSynchronizedSequenceNode(seq)
+    tumour_nodes = _load_tumour(folder, browser)
     browser.SetSelectedItemNumber(0)
     slicer.modules.sequences.logic().UpdateProxyNodesFromSequences(browser)
     proxy = browser.GetProxyNode(seq)
@@ -199,6 +247,28 @@ def load_collapse():
         for n in slicer.util.getNodesByClass("vtkMRMLMarkupsNode"):
             if n.GetID() not in before:
                 n.SetAttribute("LungCollapse", "1")
+
+    for name, color in tumour_nodes:                            # proxies of the tumour sequences
+        for i in range(browser.GetNumberOfSynchronizedSequenceNodes()):
+            s = browser.GetNthSynchronizedSequenceNode(i)
+            if s.GetName() == name + "_seq":
+                pr = browser.GetProxyNode(s)
+                pr.SetName(name)
+                pr.CreateDefaultDisplayNodes()
+                pr.GetDisplayNode().SetColor(*color)
+                if pr.IsA("vtkMRMLModelNode"):
+                    pr.GetDisplayNode().SetScalarVisibility(False)
+                    pr.GetDisplayNode().SetOpacity(0.9)
+                else:
+                    pr.GetDisplayNode().SetSelectedColor(*color)
+                    pr.GetDisplayNode().SetGlyphScale(3.0)
+    if tumour_nodes:
+        d.SetOpacity(0.35)                                      # see the tumour through the lung
+        if os.path.isfile(os.path.join(folder, "tumour_path.vtp")):
+            pth = slicer.util.loadModel(os.path.join(folder, "tumour_path.vtp"))
+            pth.SetName("LungCollapse_tumour_path")
+            pth.GetDisplayNode().SetColor(0.1, 0.7, 0.2)
+            pth.GetDisplayNode().SetLineWidth(3)
 
     lm = slicer.app.layoutManager()
     lm.setLayout(slicer.vtkMRMLLayoutNode.SlicerLayoutOneUp3DView)

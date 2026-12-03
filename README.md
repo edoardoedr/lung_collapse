@@ -11,7 +11,7 @@ pressure on the surface / E  =  q0  +  γ (h − h_mean),      γ = density · g
 | Parameter | Config key | Meaning |
 |---|---|---|
 | E | `physics.E_Pa` | effective stiffness of the lung tissue [Pa] |
-| ν | `physics.material.nu` | compressibility (the lung loses air) |
+| ν | `physics.materials.parenchyma.nu` | compressibility (the lung loses air) |
 | density | `physics.tissue_density` | mean density of the inflated lung in the model [kg/m³] (200: the pleural gradient 0.2 cmH₂O/cm / g) |
 | CT density | `physics.ct_density` | the same measured on the CT, report only: E and p0 also given rescaled to it |
 | emphysema | `physics.emphysema`, `physics.ct_emphysema` | yes / no, your reading of the CT; and its volume, LAA%−950 [%] from the CT (used by the barrier when yes) |
@@ -87,7 +87,7 @@ python main_calibrate.py --configs configs/*.json --fit E --jobs 4              
 python main_calibrate.py --configs configs/*.json --fit E --fit-run fitE_nu30 --skip-fit --no-loo   # rule from existing fits
 ```
 
-**Predict** (`main_predict.py`): the inflated lung collapsed to a given collapse % (q0 searched to reach that volume), with E from a rule file (`--params`), from a fit of the same patient (`--from-fit RUN`), or from the config. Or driven by the pressure: `--p0 330 --E 1300` (the collapse % is then the result; the E rule needs the collapse %, so E is given). `--estimate` prints what the rules expect without running (the p0 of a collapse %, the collapse % of a p0 and E). Any other parameter with `--set`.
+**Predict** (`main_predict.py`): the inflated lung collapsed to a given collapse % (q0 searched to reach that volume), with E from a rule file (`--params`), from a fit of the same patient (`--from-fit RUN`), or from the config. Or driven by the pressure: `--p0 1600` (the collapse % is then the result; the E rule needs the collapse %, so E is fixed at 1200 Pa unless `--E` is given: at a surgical pressure the compression limit sets the volume, E moves the shape by a few mm, analysis/results.md 7i). `--estimate` prints what the rules expect without running (the p0 of a collapse %, the collapse % of a p0 and E). Any other parameter with `--set`.
 
 **The rules** (E from the collapse %, and q0 = p0 / E from the collapse % for the estimates) are a file, not code: `eurelaps_lung/data/rules.json` by default. After new fits or new patients, `python main_calibrate.py ... --make-default` writes the new rules there (then raise the package version); a rule file can also be used without changing the default, with `--params FILE` or, for a whole process (e.g. the 3D Slicer extension), the environment variable `EURELAPS_RULES=FILE`.
 
@@ -102,7 +102,7 @@ python main_predict.py --config configs/karl04.json --collapse 50 --params calib
     --set 'physics.gravity={"reference": "supine", "collapse": "left_lateral"}' --run half_lateral
 ```
 
-**A new patient (no collapsed lung):** export from 3D Slicer the inflated lung and the airway, artery and vein trees as `.vtk`; copy `configs/templates/new_patient.json` to `configs/<patient>.json` and set `patient`, `data_dir`, `output_dir`, the file names and the CT (`inputs.ct`), and `physics.emphysema` (true / false: your reading of the CT; required, as the CT: the compression barrier is part of the calibrated model); then `python main_predict.py --config configs/<patient>.json --collapse 50 [--params ...] --frames 30`. The first run measures the CT (`ct`: density and emphysema volume) and builds the geometry (geometry → hilum → fem_setup); the next ones reuse them. For a surgical pressure: `--p0 1600 --E 1200`. Without the CT file: `--ct-density 180 [--ct-emphysema 20] --emphysema yes|no`. Without `--params`, E comes from the built-in rule (`physics.E_Pa {"rule": "collapse"}`).
+**A new patient (no collapsed lung):** export from 3D Slicer the inflated lung and the airway, artery and vein trees as `.vtk`; copy `configs/templates/new_patient.json` to `configs/<patient>.json` and set `patient`, `data_dir`, `output_dir`, the file names and the CT (`inputs.ct`), and `physics.emphysema` (true / false: your reading of the CT; required, as the CT: the compression barrier is part of the calibrated model); then `python main_predict.py --config configs/<patient>.json --collapse 50 [--params ...] --frames 30`. The first run measures the CT (`ct`: density and emphysema volume) and builds the geometry (geometry → hilum → fem_setup); the next ones reuse them. For a surgical pressure: `--p0 1600` (E 1200 Pa). Without the CT file: `--ct-density 180 [--ct-emphysema 20] --emphysema yes|no`. **A tumour to follow:** `--tumour tumour.vtk` (or `inputs.tumour`), a closed surface inside the lung: the run reports where its centroid goes, how deep it is below the pleura and the closest pleura point, per frame in `sequence/tumour_track.csv`; the Slicer loader plays it with the lung (green, centroid in yellow, path as a line). Without `--params`, E comes from the built-in rule (`physics.E_Pa {"rule": "collapse"}`).
 
 **Several patients:** `JOBS=4 bash scripts/run_all.sh [case ...] [-- main_fit.py arguments]` (logs in `logs_run_all/`). One parameter shared by all patients, scanned over values: `python scripts/fit_cohort.py --configs configs/karl*.json --param physics.E_Pa --values 1000 1700 3000`. Every patient predicted at its own collapse %: `python scripts/predict_cohort.py --configs configs/*.json [--params ...]`. A table of all runs: `python scripts/summarize_runs.py <results folder>`.
 
@@ -139,6 +139,7 @@ One JSON per patient in [`configs/`](configs/); **every key is explained in [`co
 │                        summary.json    physical parameters (E, p0, q0, ν, gravity), collapse %, errors, solves
 │                        state.npz       the solution, to re-solve it (sequence)
 │                        sequence/       collapse sequence for Slicer / ParaView
+│                        tumour.vtp, tumour_reference.vtp   with inputs.tumour (and sequence/tumour_###.vtp, tumour_track.csv)
 │                        history.csv, best_state.npz, best_params.json    (fit)
 └── logs/                fit.log / predict.log, config used
 ```
@@ -178,3 +179,7 @@ load('<output_dir>/runs/fit/sequence', '<output_dir>/runs/E1000/sequence')
 | [analysis/results.md](analysis/results.md) | results and the evidence behind the choices |
 | [NEXT.md](NEXT.md) | plan and to-do |
 | [CLAUDE.md](CLAUDE.md) | development notes: code architecture, validation, tests |
+
+## License
+
+Apache License 2.0 ([LICENSE](LICENSE)).

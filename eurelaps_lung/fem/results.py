@@ -8,6 +8,7 @@ import logging
 import numpy as np
 
 from ..data_io import write_surface
+from . import structures
 from .geometry import WallDistance, assd, closest_on_surface, kabsch, polydata, rotation_deg, signed_volume
 
 log = logging.getLogger(__name__)
@@ -106,6 +107,7 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             rep["density_max_kg_m3"] = rho0 / rep["J_min"] if rho0 else None
             res["compression"] = rep
     res.update(extra or {})
+    res.update(structures.write_state(cfg, problem, state, out))  # the tumour: files, summary entry
 
     write_surface(s, out / "surface.vtp", "LPS")
     np.savez(out / "state.npz", **state_arrays(state))

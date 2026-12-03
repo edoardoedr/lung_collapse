@@ -8,7 +8,7 @@ One JSON file per patient (`configs/<patient>.json`) describes the whole model a
 - **Comments:** keys starting with `_` are ignored.
 - **Typos:** an unknown key is an error.
 - **Overrides:** `python main_fit.py --config ... --set key=value ...` (same for `main_predict.py`), with the value parsed as JSON, e.g. `physics.E_Pa=1000`, `'physics.collapse={"volume_ratio": 0.5}'`, `solver.newton_maxit=50`, `run_name=test`.
-- **Physical parameters** (`physics.E_Pa`, `physics.material.nu`, `physics.collapse.q0`) are written in one of two ways:
+- **Physical parameters** (`physics.E_Pa`, `physics.materials.parenchyma.nu`, `physics.collapse.q0`) are written in one of two ways:
 
   ```json
   "E_Pa": 1360
@@ -37,6 +37,7 @@ Surface models exported from 3D Slicer (`.vtk`), all from the same scan.
 | `collapsed` | `null` | The collapsed lung: the target of the `fit` step and of the reported errors. `null` = none (prediction only: `collapse` step, no `check_inputs`, `hilum.lung: "inflated"`). |
 | `structures` | `{}` | `{name: file}` of the airway, artery and vein trees (`airways`, `arteries`, `veins`): they locate the hilum. |
 | `ct` | `null` | The CT image (`.nii[.gz]`, `.nrrd`, `.mha`), relative to `data_dir`: the `ct` step measures the lung density and the emphysema volume from it (`physics.ct_density`, `ct_emphysema`, written to `output_dir/ct/ct_values.json`). With `collapsed` (the pneumothorax CT): mass of the collapsed lung / volume of the cavity, air HU from the pleural air. Without: the inflated lung's own density, air HU from the trachea. Needs SimpleITK or itk. In the cohort configs the file is `<patient>.nii[.gz]`: copy each CT into its `data_dir`. |
+| `tumour` | `null` | A tumour (or any target) to follow through the collapse: its segment exported as a closed surface (`.vtk`, like the lungs), relative to `data_dir`, with its centroid inside the inflated lung (refused otherwise). Its material is `physics.materials.tumour`: so far only the parenchyma's, i.e. passive (the mechanics unchanged). Outputs: `runs/<run>/tumour.vtp`, `tumour_reference.vtp`, summary `tumour`, and per frame `sequence/tumour_###.vtp`, `tumour_path.vtp`, `tumour_track.csv` (centroid, displacement, distance travelled `path_mm`, depth, closest pleura point, volume and its change; METHODOLOGY.md 5.1). `main_predict.py --tumour FILE` sets it. |
 | `contralateral` | `[]` | Surfaces of the other lung (the lobes), relative to `data_dir`: with `collapsed`, the emphysema volume is measured there (the operated lung is seen only collapsed; emphysema is bilateral). Without it, on the collapsed lung. |
 
 ## `check_inputs` – sanity check of the surfaces
@@ -124,9 +125,10 @@ with h the height against gravity in the reference position.
 | Key | Default | Meaning | Values |
 |---|---|---|---|
 | `E_Pa` | 1360 | Effective Young's modulus of the lung tissue [Pa] (tissue, surfactant and recoil together). It sets the gravity slope and scales the reported pressures; without gravity the shape does not depend on it. **Parameter** (bounds 300–10000); fitting it needs gravity. Third form, forward only (not with `collapse.p0_Pa` / `q0`, where the collapse % is unknown: give E as a number): `{"rule": "collapse"}` = E from the collapse % of `collapse.volume_ratio`, log₁₀ E = a + b × collapse % (the prediction rule fitted on the cohort, Netgen meshes, `a` 3.5380, `b` −0.012883 in the rule file `eurelaps_lung/data/rules.json`, written by `main_calibrate.py --make-default`; another file for a whole process: environment variable `EURELAPS_RULES`; both coefficients can also be given: `{"rule": "collapse", "a": .., "b": ..}`). | 500–5000 Pa |
-| `material.nu` | 0.30 | Poisson's ratio: how compressible the tissue is (the lung loses air). **Parameter** (bounds 0.05–0.45). | 0.2–0.45 |
-| `material.name` | `neo_hookean` | Strain-energy function, a name in [`solvers/materials.py`](../eurelaps_lung/fem/solvers/materials.py). Other than `neo_hookean`: `torch` core only. | `neo_hookean`, `mooney_rivlin` |
-| `material.params` | `{}` | The material's fixed extra parameters. | dict |
+| `materials` | `{"parenchyma": {...}, "tumour": "parenchyma"}` | The materials (0.4.0; `physics.material` before, now an error): the parenchyma's, and that of each structure inside it (`inputs.<structure>`, so far `tumour`). A structure written `"parenchyma"` (the default) has the lung's material: passive, the mechanics unchanged, carried by the FEM displacement (`fem/structures.py`). A material of its own (`{"name": ..., "nu": ...}`) needs the structure's elements in the mesh: refused for now. | |
+| `materials.parenchyma.nu` | 0.30 | Poisson's ratio: how compressible the tissue is (the lung loses air). **Parameter** (bounds 0.05–0.45). | 0.2–0.45 |
+| `materials.parenchyma.name` | `neo_hookean` | Strain-energy function, a name in [`solvers/materials.py`](../eurelaps_lung/fem/solvers/materials.py). Other than `neo_hookean`: `torch` core only. | `neo_hookean`, `mooney_rivlin` |
+| `materials.parenchyma.params` | `{}` | The material's fixed extra parameters. | dict |
 | `tissue_density` | 200 | Mean density of the inflated lung in the model [kg/m³]: the measured pleural gradient, 0.2 cmH₂O/cm (Milic-Emili et al. 1966), divided by g (250 until 2026-11-17; E 1360 = 1700 × 0.8 keeps the same load). Only density / E matters for the shape. | 150–400 |
 | `ct_density` | from the `ct` step | **Derived, do not set** (a value here overrides the `ct` step): the same measured on the patient's CT (`ct` step, `inputs.ct`; `scripts/ct_density.py` for the cohort table: mass of the collapsed lung / cavity volume; for a new patient with the CT of the inflated lung, its mean density, `--config configs/<p>.json --ct <file> --write-config` sets it) [kg/m³]. **Report only**: the summary adds `ct_density_kg_m3`, `E_Pa_ct` = E × ct_density / tissue_density and `p0_Pa_ct`; the shape does not change. Set in every config (2026-11-17). | 85–300 |
 | `emphysema` | none | **The user's choice**: consider emphysema (`true`) or not (`false`), from reading the CT (the index below does not separate the mild cases: a few bullae are evident to the eye but 1–3 % of the volume; `analysis/emphysema_review.md`). Needed by `barrier` `{"phi": "ct"}`: with `false` the trapped air is 0. Set in every config from the visual check (2026-11-19). | `true`, `false` |
@@ -173,7 +175,7 @@ Examples:
 | `order` | 1 | Element order (1 only for `torch` / `warp`). | 1 |
 | `pressure_sign` | 1.0 | Sign of the pressure term; the start-up check corrects it if wrong. | +1, −1 |
 
-Wall stiffness and material are set in `physics`, not here.
+Wall stiffness and materials are set in `physics`, not here.
 
 ## `collapse` – forward run
 

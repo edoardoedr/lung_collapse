@@ -8,19 +8,23 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
-- [ ] Check in Slicer, on the extension's patient, lateral and prone with the new package installed.
 - [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): to discuss.
-- [ ] Tumour: segmentation anchored to the lung mesh, tracked through the collapse sequence: to discuss.
+- [x] Tumour (0.4.0): its segment as a closed surface (`inputs.tumour`), passive (material = the parenchyma's), tracked through the run and the sequence; `physics.materials` ready for other materials (METHODOLOGY.md 5.1).
+- [ ] Materials of their own for the tumour / vessels: their elements in the mesh (Netgen subdomains, or a local refinement: results 5m) and a material per element in the cores.
+- [ ] Slicer extension: merge its branch `exp/live-surgery-simulation` (tumour input) with `physics.materials` (it writes `physics.material.nu`) and pin 0.4.0.
 
 ## Server runs
 
 **Current reference: campaign v3** (2026-12-02/03, analysis/results.md 7g–7h): `FEM_v3_{HD,CZ}/<p>`, Netgen setups by the pipeline, hilum on the inflated lung, compression barrier onset 0.03; runs `fitE_on003` / `loo_on003`, rule `calibration/E_v3_on003.json` = the built-in rule of the package 0.3.0 (tag `v0.3.0`); 0.3.1 (tag `v0.3.1`, extension pinned to it) adds only the collapse position turned inflated (`physics.gravity.turn`), same rule. `FEM_v2` stays as the reference of the old calibration.
 
 - [ ] **karl17 hilum on the inflated lung** (airways ring 76 mm, veins 57 mm from the hilum; also karl20, veins ring): look at `FEM_v3_HD/karl17/hilum/rings.vtp` + `hilum_anchor.mrk.json` in Slicer; fix the ring choice or accept it as a case where the extension must warn. It is the main source of the rule scatter.
+- [ ] **Copy the server runs to the Mac** (`results/FEM_v3/<p>/`: runs `fitE*`, `loo*`, `c3_*`, setups without `problem.npz`, hilum, ct, logs), so that they can be analysed here.
 - [ ] V3 tables: `python scripts/summarize_runs.py /home/jovyan/Dataset_Lungs/{HD_dataset/FEM_v3_HD,CZ_dataset/FEM_v3_CZ} --runs fitE_on003 loo_on003 fitE_nobar loo_nobar --out analysis/runs_v3.csv` (download it to the Mac).
 - [ ] Compression barrier (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k):
   - C2: the model's collapsed density ρ̄₀ / J by antero-posterior thirds against the CT (results 5e: posterior / anterior 1.1–2.4).
-  - C3: surgery, `--p0 1600` (12 mmHg), supine and lateral decubitus (operated side up: `left_lateral` for a right lung), E 0.7 / 1.2 / 2 kPa, on karl06, karl04, karl08, patient_2: convergence, final volume against φ, shape against E. If the shape hardly depends on E, the pressure-driven mode uses one E (~1.2 kPa). Commands ready (2026-12-03), not run.
+  - [x] C3 (2026-12-03, results 7i): at 12 mmHg the lung goes to the compression limit, the final volume is set by φ (CT density, emphysema), the collapse % hardly by E (≤ 5 points over E 0.7–2 kPa), the shape by 2–8 mm. All 24 converge (turned inflated).
+  - [x] Decided (user, 2026-12-03): **E fixed at 1.2 kPa in the pressure-driven mode** (collapse % reliable, a few mm on the shape; the rule is calibrated on pneumothoraces, not on insufflation).
+  - [x] Implemented (2026-12-03): `predict.PRESSURE_E_PA`; the extension sets E 1200 Pa when driven by the pressure (it passes `--E`, so it works with 0.3.1).
   - C4: karl08, karl17 with `physics.emphysema=false`: how much the trapped air changes the final volume.
 
 ## Data
@@ -35,16 +39,12 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 - [ ] The missing load on karl10, karl18, karl23 (E at a bound, leave-one-out +1.7 to +6.0 mm over the fit in v3): first after their re-segmentation; then in Slicer where the fit misses (medial / diaphragmatic / dorsal) and which load would explain it (mediastinum, diaphragm). A physics change: to agree first.
 - [ ] Barrier, later: φ per element from the inflated CT of a new patient (density and emphysema per tetrahedron); the trapped fraction r per patient, or higher inside bullae.
-- [ ] Optional: trapped air by approximate lobe from the airways (centerline with lobe labels from a Slicer extension, `Input_Data/<p>/`): partition the collapsed lung by the nearest labelled centerline point, air fraction per lobe from the HU, compare with the fit error map. Analysis only.
 - [ ] Check the rotation in the collapse sequences where the collapse is large (karl23 73°, patient_2 44°, patient_1 34°, karl04 32°; median 11°).
 - [ ] Later: deformable wall (stiffness per part of the cavity: ribs high, diaphragm / mediastinum low); anatomical clamp (hilum + pulmonary ligament).
-- [ ] Decide: `fit.best_by` default (`rms` now).
 
 ## 3D Slicer extension and package
 
-- [ ] Run the extension self-test in Slicer (Developer mode → Reload and Test) with 0.3.0, and time a real prediction on the Mac (karl04: give the collapsed lung, the cohort CTs are pneumothorax CTs; or density 85 / emphysema 7.3 % by hand). torch on the server CPU was ~300× slower than the GPU (results 7h), probably the container's threads.
 - [ ] The inflated-lung CT mode (`ct` step without the collapsed lung) has never seen a real preoperative CT: check it when one is available.
-- [ ] Decide whether the repositories are public and their license.
 - [ ] Open: hilum clamp from the airways only, or the vessels required too (the extension needs them segmented).
 - [ ] Future tests: forward in float32 against float64 (needs a `dtype` option in `TorchSolver` and a looser `newton_tol`); a Mac sparse LU against SciPy SuperLU, only if the linear solve is the bottleneck; a surface remesh without pyacvd (Netgen's STL remesh or gmsh, GPL) if pyacvd breaks in Slicer (different surface nodes: the calibration must be redone).
 
