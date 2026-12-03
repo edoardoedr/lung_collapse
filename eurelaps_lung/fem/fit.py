@@ -44,11 +44,21 @@ def make_solver(cfg, problem, model=None):
     return solver
 
 
+def timeout_error(solver, q):
+    """The error for a solve stopped by solver.max_solve_s: the core is too slow on this machine (CPU
+    threads, device), a smaller load would not help."""
+    return RuntimeError("the solve at q %.4f exceeded solver.max_solve_s (%s s): the solver is too slow here "
+                        "(CPU threads, device), not the load too high; raise max_solve_s or use another device"
+                        % (q, getattr(solver, "options", {}).get("max_solve_s")))
+
+
 def sign_check(solver, problem, q, nu):
     """+1 if q > 0 collapses with this core, -1 if the core has the opposite convention."""
     solver.set_regions(np.where(problem.clamped_tri, -1, 0), 1)
     Us = solver.solve(np.array([q]), nu)
     if Us is None:
+        if solver.stats().get("fail_time", 0):
+            raise timeout_error(solver, q)
         raise RuntimeError("first forward solve failed (clamp / volume mesh quality?)")
     free = np.setdiff1d(np.arange(len(Us)), problem.clamped_points)
     un = np.einsum("ij,ij->i", Us, vertex_normals(problem.reference, problem.tris))[free].mean()

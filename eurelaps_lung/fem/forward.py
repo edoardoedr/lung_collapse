@@ -15,7 +15,7 @@ import time
 
 import numpy as np
 
-from .fit import describe_load, hilum_position, make_solver, sign_check
+from .fit import describe_load, hilum_position, make_solver, sign_check, timeout_error
 from .geometry import signed_volume
 from .load import LoadModel
 from .problem import CollapseProblem
@@ -46,11 +46,14 @@ def run(cfg):
         x = np.array([q0])
         body = level.body(x)
         n_solves[0] += 1
+        timeouts = solver.stats().get("fail_time", 0)
         Us = solver.solve(sign * level.q_solver(x), nu, body) if model.has_body else \
             solver.solve(sign * level.q_solver(x), nu)
         if Us is None:
             n_solves[1] += 1
             log.info("  q0 %.4f: solve failed", q0)
+            if solver.stats().get("fail_time", 0) > timeouts:      # a smaller q0 will not be faster
+                raise timeout_error(solver, q0)
             return None, None
         r = signed_volume(X_ref + Us, tris) / V0
         log.info("  q0 %.4f: volume %.1f %% of the inflated one", q0, 100 * r)
@@ -81,7 +84,8 @@ def run(cfg):
 def find_q0(solve, target, nu, fc):
     """q0 with volume ratio `target` (tolerance fc.volume_tol): (q0, displacement, search record).
     First guess from the hydrostatic response, 1 - V/V0 = q / (K/E); then secant steps kept inside
-    the bracket; a failed solve halves the step from the last good q0."""
+    the bracket; a failed solve halves the step from the last good q0 (a solve out of time stops the
+    run instead: see run)."""
     K = 1.0 / (3.0 * (1.0 - 2.0 * nu))
     lo = (0.0, 1.0)                                             # (q0, ratio) with ratio > target
     hi = None                                                   # ... with ratio < target

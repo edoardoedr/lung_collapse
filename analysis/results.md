@@ -653,6 +653,14 @@ Per patient, ASSD of the fit [mm], no barrier → barrier (the others within 0.1
 - Against v2 (collapsed-lung hilum, no barrier) the prediction costs the same on the mean (7.38 mm) and ~0.1 mm on the median; the rule is a little more scattered (sd 0.180 vs 0.158), mostly through karl17's hilum. In exchange the model respects the compression limit (J_min 0.10–0.12 on the patients where it acts, 0.015–0.03 without it) and uses the hilum the prediction can compute.
 - Candidate for the built-in rule (NEXT.md): `calibration/E_v3_on003.json`.
 
+### 7h. The prediction path from an empty folder (server, karl04, 2026-12-03)
+
+`main_predict.py --config configs/karl04.json --collapse 51.4 --set output_dir=<new> inputs.collapsed=null` (1a), and `predict.run` on `predict.default_config()` + karl04's surfaces, as the Slicer extension does (1b, torch CPU + SuperLU).
+
+- 1a: ct → geometry → hilum → fem_setup → collapse → 30-frame sequence by itself in 2 min (GPU); same Netgen mesh as `FEM_v3` (1185 nodes, 5393 tets, 5365.6 mL); collapse 51.1 % in 3 solves (E 1360 Pa of the config: no `--params`).
+- **CT mode.** Without the collapsed lung the `ct` step reads the CT as one of the inflated lung; the cohort CTs are pneumothorax CTs, so it measured the pleural air inside the cavity: LAA%-950 64.8 % (7.3 % on the contralateral lung), density 89 kg/m³ (85), φ 0.435 instead of 0.12. Not an error of the mode (a preoperative CT would be right) but silent: the step now warns above 40 % (`ct.INFLATED_LAA_WARN`), and the Slicer tooltip says to give the collapsed lung with a pneumothorax CT. The inflated mode has not been checked on a real preoperative CT (none in the cohort).
+- **torch on the server CPU** (1b): sign check 10.5 min (2 s on the GPU with the same model), then every solve stopped at `max_solve_s` 600 s; `find_q0` halved q0 13 times (2.5 h) before giving up. Now a solve out of time stops the run with a message. Cause not checked (likely torch threads against the container's CPU quota); the time that matters is in Slicer on a desktop (NEXT.md).
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).

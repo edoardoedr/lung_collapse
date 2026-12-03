@@ -5,6 +5,7 @@ stand-ins for VTK (fakes.py). Skipped without a local copy of the fem_setup outp
 """
 
 import json
+import time
 import shutil
 import tempfile
 from pathlib import Path
@@ -95,6 +96,20 @@ def test_forward_volume_ratio():
     assert s["assd_mm"] > 0 and s["wall_field_max_penetration_mm"] < 0.5
     return ("volume 80 %% at q0 %.4f in %d solves (p0 %.0f Pa at E %.0f), ASSD vs the real collapsed lung %.2f mm"
             % (q0, s["solves"], s["physics"]["p0_Pa"], s["physics"]["E_Pa"], s["assd_mm"]))
+
+
+def test_forward_stops_on_timeout():
+    """A solve out of solver.max_solve_s stops the volume search at once (no halving of q0)."""
+    cfg = config(['physics.collapse={"volume_ratio":0.5}', "run_name=timeout", "solver.max_solve_s=0.001"])
+    if cfg is None:
+        return "skipped"
+    t0 = time.time()
+    try:
+        forward.run(cfg)
+        raise AssertionError("the run must stop on the timeout")
+    except RuntimeError as e:
+        assert "max_solve_s" in str(e), e
+    return "stopped after one solve, %.1f s" % (time.time() - t0)
 
 
 def test_forward_E_rule():
