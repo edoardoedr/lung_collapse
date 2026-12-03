@@ -37,10 +37,7 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 ## Model
 
-- [ ] The missing load on karl10, karl18, karl23 (E at a bound, leave-one-out +1.7 to +6.0 mm over the fit in v3): first after their re-segmentation; then in Slicer where the fit misses (medial / diaphragmatic / dorsal) and which load would explain it (mediastinum, diaphragm). A physics change: to agree first.
-- [ ] Barrier, later: φ per element from the inflated CT of a new patient (density and emphysema per tetrahedron); the trapped fraction r per patient, or higher inside bullae.
 - [ ] Check the rotation in the collapse sequences where the collapse is large (karl23 73°, patient_2 44°, patient_1 34°, karl04 32°; median 11°).
-- [ ] Later: deformable wall (stiffness per part of the cavity: ribs high, diaphragm / mediastinum low); anatomical clamp (hilum + pulmonary ligament).
 
 ## 3D Slicer extension and package
 
@@ -53,3 +50,11 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 - [ ] Dataset generator: N loads per inflated lung (the physical load with random E / collapse % / position, plus smooth perturbations), saved as nodes / tets / loads / displacements for PyTorch / PyG.
 - [ ] More inflated lungs (contralateral lungs mirrored, public CT datasets with airways and vessels) and, above all, more real inflated + collapsed pairs.
 - [ ] GNN surrogate (geometry + load → displacement), tested on the real patients; physics loss from `torch_solver.TorchFEM`. Then, possibly, a network proposing the load from the geometry, trained end to end through it (few degrees of freedom with ~16 patients; validation by leave-one-out).
+
+## Limitations and future developments
+
+Not tasks: what the model leaves out, for the discussion of a paper and a later project.
+
+- **Missing load on karl10, karl18, karl23** (E at a bound, leave-one-out +1.7 to +6.0 mm over the fit in v3): first after their re-segmentation; then in Slicer where the fit misses (medial / diaphragmatic / dorsal) and which load would explain it (mediastinum, diaphragm). A physics change: to agree first.
+- **Compression barrier per element:** φ per element from the inflated CT of a new patient (density and emphysema per tetrahedron); the trapped fraction r per patient, or higher inside bullae.
+- **Deformable wall and anatomical clamp:** a wall stiffness per part of the cavity (ribs high, diaphragm / mediastinum low); the lung clamped at the hilum and along the pulmonary ligament. Both need a recalibration.
