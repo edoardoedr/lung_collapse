@@ -389,7 +389,7 @@ A new patient from the 3D Slicer extension (left lung, inflated 3071 mL, 927 nod
 | lateral, turned while collapsing | **−14.7** | **−9.4** | 1.5 | right **and anterior**: body force γ(−x − y), 45° between lateral and prone |
 | lateral, turned inflated | **−12.8** | 1.7 | 3.3 | right only (towards the mediastinum) |
 
-Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. The user's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (user, 2026-12-02): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
+Lateral collapsing vs inflated: mean 14.8 mm, max 32 mm apart; prone: mean 42, max 95 mm. Domenico Riggio's observation ("lateral looks prone-like") is the anterior component of the body force (METHODOLOGY.md 3.3). Decided (Domenico Riggio, 2026-12-02; accepted by the user on merging into `main`, 2026-12-03): the default for a collapse position other than the CT's is `turn: "inflated"`; supine is not to change (identical in both modes). Not validated against a lateral collapsed CT (none exists).
 
 ## 6. Wall and tangential support
 

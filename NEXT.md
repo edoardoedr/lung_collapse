@@ -4,6 +4,14 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 **Goal.** A FEM model of the lung collapse in VATS, calibrated on the patients (inflated cavity + collapsed lung from one CT), used (1) to predict the collapse of a new lung from its inflated CT (3D Slicer extension) and (2) to generate the training data of a GNN surrogate.
 
+## Live surgery simulation (from Domenico's branch `exp/live-surgery-simulation`, 2026-12-02)
+
+Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
+- [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
+- [ ] Check in Slicer, on the extension's patient, lateral and prone with the new package installed.
+- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): to discuss.
+- [ ] Tumour: segmentation anchored to the lung mesh, tracked through the collapse sequence: to discuss.
+
 ## Server runs
 
 **Current reference: campaign v3** (2026-12-02/03, analysis/results.md 7g–7h): `FEM_v3_{HD,CZ}/<p>`, Netgen setups by the pipeline, hilum on the inflated lung, compression barrier onset 0.03; runs `fitE_on003` / `loo_on003`, rule `calibration/E_v3_on003.json` = the built-in rule of the package 0.3.0 (tag `v0.3.0`, extension pinned to it). `FEM_v2` stays as the reference of the old calibration.

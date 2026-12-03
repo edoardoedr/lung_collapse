@@ -99,10 +99,10 @@ def test_turn():
     sup = [gravity_load(p, g) for g in ({"reference": "supine", "collapse": "supine"},
                                         {"reference": "supine", "collapse": "supine", "turn": "inflated"},
                                         {"reference": "supine", "collapse": "supine", "turn": "collapsing"}, "supine")]
-    for q, body, d, m in sup[1:]:
+    for q, body, _, m in sup[1:]:
         assert np.array_equal(q, sup[0][0], equal_nan=True) and body == sup[0][1] == 0.0 and not m.has_body
     for pos, e in (("left_lateral", [1.0, 0.0, 0.0]), ("right_lateral", [-1.0, 0.0, 0.0]), ("prone", [0.0, -1.0, 0.0])):
-        q, body, d, m = gravity_load(p, {"reference": "supine", "collapse": pos})
+        q, body, _, m = gravity_load(p, {"reference": "supine", "collapse": pos})
         q2, body2, _, m2 = gravity_load(p, {"reference": pos, "collapse": pos})
         assert np.array_equal(q, q2, equal_nan=True) and not m.has_body and body == body2 == 0.0 and m.extent == m2.extent
         qc, _, dc, mc = gravity_load(p, {"reference": "supine", "collapse": pos, "turn": "collapsing"})
