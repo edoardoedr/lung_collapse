@@ -3,12 +3,12 @@
     inputs      the segmented surfaces (inflated lung, optional collapsed lung, airways / vessels, optional
                 tumour to track through the collapse)
     geometry, hilum, fem_setup    how the model is built from them
-    physics     the collapse model: material, E, density, gravity, uniform pressure, wall
+    physics     the collapse model: materials, E, density, gravity, uniform pressure, wall
     solver      the FEM core and its numerical options
     collapse    forward run (all physics given) -> collapsed lung
     fit         inverse run (the physics parameters marked "fit" are fitted to the collapsed lung)
 
-A physical parameter (physics.E_Pa, physics.material.nu, physics.collapse.q0) is either a number
+A physical parameter (physics.E_Pa, physics.materials.parenchyma.nu, physics.collapse.q0) is either a number
 (fixed) or {"fit": true, "init": ..., "bounds": [lo, hi]} (fitted by the fit step).
 
 Path rules: data_dir / output_dir are relative to the JSON file; inputs are relative to data_dir,
@@ -33,6 +33,12 @@ TURNS = {"inflated": "turned with the lung inflated and the pleura intact, then 
                      "collapse position is released, no body force (the operating room)",
          "collapsing": "turned while collapsing: the gradient of the CT position is released, plus the body force "
                        "gamma (e_collapse - e_reference) (before 2026-12-02)"}
+# physics.materials: the parenchyma (the lung: name, nu, params) and the material of each structure inside it,
+# whose surface is inputs.<structure>. A structure with the parenchyma's material is passive (the mechanics is
+# the lung's) and tracked through the collapse (fem/structures.py); a material of its own needs the structure's
+# elements in the mesh: not implemented yet.
+PARENCHYMA = "parenchyma"
+STRUCTURES = ("tumour",)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -175,9 +181,10 @@ class PhysicsConfig:
 
     h = height against gravity in the reference position, plus the wall as contact. With different
     reference and collapse positions the weight's change is a body force gamma (e_collapse - e_reference)."""
-    material: str = "neo_hookean"      # solvers/materials.py (torch core); the other cores: neo_hookean
-    material_params: dict = field(default_factory=dict)
-    nu: Param = None                   # Poisson's ratio
+    material: str = "neo_hookean"      # the parenchyma's (physics.materials.parenchyma): solvers/materials.py
+    material_params: dict = field(default_factory=dict)  # (torch core); the other cores: neo_hookean
+    nu: Param = None                   # Poisson's ratio of the parenchyma
+    materials: dict = field(default_factory=dict)  # structure -> its material ("parenchyma"), STRUCTURES
     E_Pa: Param = None                 # effective Young's modulus of the parenchyma [Pa]
     tissue_density: float = 200.0      # mean density of the inflated lung in the model [kg/m3]: the pleural gradient
                                        # 0.2 cmH2O/cm (Milic-Emili 1966) / g; 250 until 2026-11-17
@@ -322,13 +329,33 @@ def resolve_barrier(physics):
     return physics.barrier
 
 
+def _materials(raw, p):
+    """physics.materials -> p.material, p.material_params, p.nu (the parenchyma) and p.materials (the
+    structures). Every structure of STRUCTURES gets the parenchyma's material unless the config says otherwise."""
+    raw = _clean(raw, "physics.materials", (PARENCHYMA,) + STRUCTURES)
+    mat = raw.get(PARENCHYMA, {})
+    if not isinstance(mat, dict):
+        raise ValueError("physics.materials.parenchyma: {\"name\": ..., \"nu\": ..., \"params\": {...}}")
+    mat = _clean(mat, "physics.materials.parenchyma", ("name", "nu", "params"))
+    p.material, p.material_params = mat.get("name", "neo_hookean"), dict(mat.get("params", {}))
+    p.nu = Param.parse("physics.materials.parenchyma.nu", mat.get("nu", 0.30), (0.05, 0.45))
+    p.materials = {}
+    for s in STRUCTURES:
+        m = raw.get(s, PARENCHYMA)
+        if m != PARENCHYMA:
+            raise ValueError("physics.materials.%s: only \"parenchyma\" so far (passive, tracked); a material of "
+                             "its own needs the %s's elements in the mesh, not implemented yet" % (s, s))
+        p.materials[s] = m
+
+
 def _physics(raw):
-    raw = _clean(raw, "physics", ("material", "E_Pa", "tissue_density", "ct_density", "emphysema", "ct_emphysema", "barrier",
+    if "material" in (raw or {}):
+        raise ValueError("physics.material: renamed physics.materials.parenchyma in 0.4.0 (same keys: name, nu, "
+                         "params), next to the materials of the structures (physics.materials.tumour)")
+    raw = _clean(raw, "physics", ("materials", "E_Pa", "tissue_density", "ct_density", "emphysema", "ct_emphysema", "barrier",
                                   "gravity", "collapse", "wall", "perturbation"))
     p = PhysicsConfig()
-    mat = _clean(raw.get("material", {}), "physics.material", ("name", "nu", "params"))
-    p.material, p.material_params = mat.get("name", "neo_hookean"), dict(mat.get("params", {}))
-    p.nu = Param.parse("physics.material.nu", mat.get("nu", 0.30), (0.05, 0.45))
+    _materials(raw.get("materials", {}), p)
     E_raw = raw.get("E_Pa", 1360.0)
     if not (isinstance(E_raw, dict) and "rule" in E_raw):
         p.E_Pa = Param.parse("physics.E_Pa", E_raw, (300.0, 10000.0))
@@ -477,7 +504,8 @@ class PipelineConfig:
     fit: FitConfig
     ct: Path | None = None             # inputs.ct: the CT image (the `ct` step measures density and emphysema)
     contralateral: list = field(default_factory=list)   # inputs.contralateral: surfaces of the other lung
-    tumour: Path | None = None         # inputs.tumour: a closed surface inside the parenchyma, tracked (fem/tumour.py)
+    tumour: Path | None = None         # inputs.tumour: a closed surface inside the parenchyma (exported from its
+                                       # segment), material physics.materials.tumour (fem/structures.py)
     raw: dict | None = None            # the config as read, overrides applied (logged by runner.start)
 
     def solver_options(self, core=None):
@@ -492,7 +520,7 @@ class PipelineConfig:
         if keys is None or "material" in keys:
             o.update(material=self.physics.material, material_params=self.physics.material_params)
         elif self.physics.material != "neo_hookean" or self.physics.material_params:
-            raise ValueError("solver '%s' has only the neo_hookean material (physics.material: %s)"
+            raise ValueError("solver '%s' has only the neo_hookean material (physics.materials.parenchyma: %s)"
                              % (core or self.solver.core, self.physics.material))
         b = self.physics.barrier
         if b is not None and b.get("pending"):
@@ -652,7 +680,7 @@ def load_config(source, overrides=None, base_dir=None):
     solver = SolverConfig(core=s.pop("core", "torch"), options=s)
     for k in ("wall_stiffness", "wall_eps", "material", "material_params", "barrier"):
         if k in solver.options:
-            raise ValueError("solver.%s: set it in physics (wall.stiffness, wall.eps, material, barrier)" % k)
+            raise ValueError("solver.%s: set it in physics (wall.stiffness, wall.eps, materials, barrier)" % k)
 
     return PipelineConfig(patient=raw["patient"], data_dir=data_dir, output_dir=output_dir, steps=steps,
                           source=path, run_name=run_name, inflated=inflated, collapsed=collapsed,

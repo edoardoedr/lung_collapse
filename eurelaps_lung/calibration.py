@@ -50,10 +50,10 @@ RULES_ENV = "EURELAPS_RULES"             # environment variable: another rule fi
 # RHO_REF (same slope range, s_g = rho g L / E). 160-16000 = the 200-20000 of the fits at 250 (2026-11-17).
 FIT_PARAMS = {
     "E": ("physics.E_Pa", (160.0, 16000.0)),
-    "nu": ("physics.material.nu", (0.10, 0.45)),
+    "nu": ("physics.materials.parenchyma.nu", (0.10, 0.45)),
     "q0": ("physics.collapse.q0", (-1.0, 3.0)),
 }
-ALIASES = {"E_Pa": "E", "physics.E_Pa": "E", "physics.nu": "nu", "physics.material.nu": "nu",
+ALIASES = {"E_Pa": "E", "physics.E_Pa": "E", "physics.nu": "nu", "physics.material.nu": "nu", "physics.materials.parenchyma.nu": "nu",
            "physics.collapse.q0": "q0"}
 
 
@@ -210,7 +210,7 @@ def rule_overrides(rule, collapse_percent, rho_meas=None, L=None):
     else:
         out.append("physics.E_Pa=%.6g" % E)
     if rule.get("nu") is not None:
-        out.append("physics.material.nu=%.6g" % rule["nu"])
+        out.append("physics.materials.parenchyma.nu=%.6g" % rule["nu"])
     return out
 
 

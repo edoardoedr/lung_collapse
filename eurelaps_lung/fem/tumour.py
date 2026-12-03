@@ -185,13 +185,11 @@ def nodal_displacement(problem, solver_state):
     return U.reshape(-1, 3) if U.size == 3 * len(problem.nodes) else None
 
 
-def load(cfg, problem):
-    """The tracker of inputs.tumour (None without one). The surface is read in LPS like the lung."""
-    if getattr(cfg, "tumour", None) is None:
-        return None
+def load(path, problem, name="tumour"):
+    """The tracker of the surface file `path` (read in LPS like the lung) on the mesh of `problem`."""
     from ..data_io import read_surface
-    s = read_surface(cfg.tumour, "LPS")
-    return TumourTracker(problem, s.points, s.tris)
+    s = read_surface(path, "LPS")
+    return TumourTracker(problem, s.points, s.tris, name)
 
 
 def surface(tracker, pts, data=None):
@@ -203,3 +201,70 @@ def surface(tracker, pts, data=None):
     for k, v in (data or {}).items():
         s.field_data[k] = np.atleast_1d(np.asarray(v, float))
     return s
+
+
+def polyline(P):
+    """A polyline through the points P (n, 3)."""
+    from .. import vtk_mesh as vm
+    return vm.Surface(np.asarray(P, float), lines=np.c_[np.arange(len(P) - 1), np.arange(1, len(P))])
+
+
+def write_state(trk, problem, state, out, core=""):
+    """<name>_reference.vtp and <name>.vtp in `out`, and the summary entry (None when the core keeps no
+    nodal displacement): reference centroid / volume, the inflated and the collapsed measures."""
+    from ..data_io import write_surface
+    U = nodal_displacement(problem, state.get("solver_state"))
+    if U is None:
+        log.warning("%s: the %s core keeps no nodal displacement: not tracked", trk.name, core)
+        return None
+    pts, info = trk.measure(U, state["Us"])
+    _, ref = trk.measure(np.zeros_like(problem.nodes), np.zeros_like(state["Us"]))
+    write_surface(surface(trk, trk.X), out / ("%s_reference.vtp" % trk.name), "LPS")
+    write_surface(surface(trk, pts, dict(Centroid_LPS=info["centroid_mm"])), out / ("%s.vtp" % trk.name), "LPS")
+    log.info("%s: centroid moved %.1f mm %s (LPS), %.1f mm below the pleura (inflated %.1f), edge %.1f mm from it, "
+             "volume %+.1f %%; closest pleura point %s", trk.name, info["displacement_norm_mm"],
+             np.round(info["displacement_mm"], 1).tolist(), info["depth_mm"], ref["depth_mm"],
+             info["edge_to_pleura_mm"], info["volume_change_percent"], np.round(info["closest_pleura_mm"], 1).tolist())
+    return dict(trk.reference_info(), collapsed=info, inflated=dict(
+        depth_mm=ref["depth_mm"], edge_to_pleura_mm=ref["edge_to_pleura_mm"],
+        closest_pleura_mm=ref["closest_pleura_mm"], volume_mL=ref["volume_mL"]))
+
+
+def write_frames(trk, problem, out, lams, seq, U_final):
+    """<name>_###.vtp, <name>_path.vtp and <name>_track.csv in `out`: the structure in each frame of a
+    sequence (seq: (surface displacement, solver state) per frame). A frame without its own solver state
+    (linear morph, or the run's solution put back as the last frame) uses the run's nodal displacement
+    scaled by the load fraction (the exact one for the last frame). Returns what only the frames give,
+    for the run's summary: {path_length_mm, frames} (None if not tracked)."""
+    from ..data_io import write_surface
+    from .geometry import signed_volume
+    U_final = nodal_displacement(problem, U_final)
+    X_ref, tris = problem.reference, problem.tris
+    V0 = signed_volume(X_ref, tris)
+    rows, path, travelled = [], [], 0.0
+    for i, (lam, (Us, state)) in enumerate(zip(lams, seq)):
+        U = nodal_displacement(problem, state)
+        if U is None:
+            if U_final is None:
+                log.warning("%s: no nodal displacement for frame %d (core without it): not tracked", trk.name, i)
+                return None
+            U = U_final * lam
+        pts, m = trk.measure(U, Us)
+        vol = 100.0 * signed_volume(X_ref + Us, tris) / V0
+        write_surface(surface(trk, pts, dict(LoadFraction=lam, Centroid_LPS=m["centroid_mm"])),
+                      out / ("%s_%03d.vtp" % (trk.name, i)), "LPS")
+        if path:
+            travelled += float(np.linalg.norm(np.subtract(m["centroid_mm"], path[-1])))
+        path.append(m["centroid_mm"])
+        rows.append([i, 100.0 * lam, vol, 100.0 - vol, *m["centroid_mm"], *m["displacement_mm"],
+                     m["displacement_norm_mm"], m["depth_mm"], m["edge_to_pleura_mm"], *m["closest_pleura_mm"],
+                     travelled, m["volume_mL"], m["volume_change_percent"]])
+    write_surface(polyline(np.asarray(path)), out / ("%s_path.vtp" % trk.name), "LPS")
+    with open(out / ("%s_track.csv" % trk.name), "w") as f:
+        f.write(",".join(TRACK_COLUMNS) + "\n")
+        for r in rows:
+            f.write("%d," % r[0] + ",".join("%.3f" % v for v in r[1:]) + "\n")
+    log.info("%s: centroid travelled %.1f mm (%.1f mm from start to end), depth below the pleura %.1f -> %.1f mm, "
+             "volume %+.1f %%; %s_track.csv written", trk.name, travelled, rows[-1][10], rows[0][11], rows[-1][11],
+             rows[-1][18], trk.name)
+    return dict(path_length_mm=travelled, frames=len(rows))

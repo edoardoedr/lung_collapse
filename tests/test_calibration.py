@@ -82,7 +82,7 @@ def test_fit_overrides():
 def config(**physics):
     d = Path(tempfile.mkdtemp(prefix="lung_calib_"))
     raw = {"patient": "x", "data_dir": ".", "output_dir": "out", "inputs": {"inflated": "lung.vtk"},
-           "physics": {"E_Pa": 1360.0, "material": {"nu": 0.3}, "ct_density": 90.0, **physics}}
+           "physics": {"E_Pa": 1360.0, "materials": {"parenchyma": {"nu": 0.3}}, "ct_density": 90.0, **physics}}
     (d / "cfg.json").write_text(json.dumps(raw))
     return load_config(d / "cfg.json")
 

@@ -81,7 +81,7 @@ def main():
     ap.add_argument("--config", required=True)
     ap.add_argument("--set", nargs="+", metavar="KEY=VALUE", default=[], help="config overrides as in main_fit.py")
     ap.add_argument("--q", type=float, default=0.2, help="uniform p/E (q0) to reach, with the config's gravity term")
-    ap.add_argument("--nu", type=float, default=None, help="default: physics.material.nu")
+    ap.add_argument("--nu", type=float, default=None, help="default: physics.materials.parenchyma.nu")
     ap.add_argument("--steps", type=int, default=10, help="load increments")
     ap.add_argument("--options", default="{}", help="JSON merged into the core's options")
     ap.add_argument("--from-fit", metavar="RUN", default=None,

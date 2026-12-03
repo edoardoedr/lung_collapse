@@ -683,6 +683,27 @@ Per patient, ASSD of the fit [mm], no barrier → barrier (the others within 0.1
 - **CT mode.** Without the collapsed lung the `ct` step reads the CT as one of the inflated lung; the cohort CTs are pneumothorax CTs, so it measured the pleural air inside the cavity: LAA%-950 64.8 % (7.3 % on the contralateral lung), density 89 kg/m³ (85), φ 0.435 instead of 0.12. Not an error of the mode (a preoperative CT would be right) but silent: the step now warns above 40 % (`ct.INFLATED_LAA_WARN`), and the Slicer tooltip says to give the collapsed lung with a pneumothorax CT. The inflated mode has not been checked on a real preoperative CT (none in the cohort).
 - **torch on the server CPU** (1b): sign check 10.5 min (2 s on the GPU with the same model), then every solve stopped at `max_solve_s` 600 s; `find_q0` halved q0 13 times (2.5 h) before giving up. Now a solve out of time stops the run with a message. Cause not checked (likely torch threads against the container's CPU quota); the time that matters is in Slicer on a desktop (NEXT.md).
 
+### 7i. C3: collapse at the surgical pressure, 12 mmHg (server, 2026-12-03)
+
+`main_predict.py --p0 1600 --E 700 | 1200 | 2000`, supine and lateral decubitus with the operated side up (`left_lateral` for karl04 / karl06 / karl08, right lungs; `right_lateral` for patient_2), turned with the lung inflated (`gravity.turn` "inflated", 0.3.1), `FEM_v3` setups and CT values, barrier onset 0.03. 24 runs, all converged in one solve. dE = mean distance of the surface nodes from the E 1200 run of the same position; ASSD against the collapsed lung of the CT (a pneumothorax, not 12 mmHg: indicative only, supine).
+
+| patient (φ; CT collapse) | position | collapse % E 700 / 1200 / 2000 | J mean at E 1200 | volume in the barrier zone | dE E 700 / 2000 [mm] | ASSD E 1200 [mm] |
+|---|---|---|---|---|---|---|
+| karl04 (0.120; 51 %) | supine | 85.8 / 84.7 / 80.8 | 0.153 | 88 / 81 / 42 % | 5.6 / 8.0 | 25.9 |
+| | lateral | 85.9 / 84.8 / 80.5 | 0.152 | 89 / 81 / 43 % | 3.7 / 7.4 | 27.9 |
+| karl06 (0.288; 23 %) | supine | 70.0 / 69.7 / 68.7 | 0.303 | 92 / 91 / 83 % | 4.1 / 3.7 | 17.0 |
+| | lateral | 70.1 / 69.7 / 68.8 | 0.303 | 92 / 90 / 84 % | 3.3 / 2.5 | 17.0 |
+| karl08 (0.523; 28 %) | supine | 46.4 / 46.1 / 45.5 | 0.539 | 90 / 89 / 85 % | 3.9 / 3.3 | 9.7 |
+| | lateral | 46.6 / 46.4 / 45.8 | 0.536 | 92 / 91 / 87 % | 2.1 / 1.8 | 11.1 |
+| patient_2 (0.114; 86 %) | supine | 87.3 / 86.7 / 84.5 | 0.133 | 95 / 91 / 67 % | 4.9 / 6.5 | 13.6 |
+| | lateral | 87.5 / 86.9 / 84.6 | 0.131 | 95 / 91 / 68 % | 3.3 / 6.0 | 22.4 |
+
+- **At 12 mmHg the lung goes to the compression limit:** J mean = φ + 0.01–0.07, J min = φ + 0.001–0.011, 80–95 % of the volume in the barrier zone (42–68 % at E 2000 on karl04 / patient_2). The final volume is set by φ, i.e. by the CT density and the emphysema reading, not by E: karl08 (emphysema, φ 0.52) stops at 46 %, karl04 / patient_2 (φ 0.11–0.12) at 85–87 %.
+- **The collapse % hardly depends on E:** 0.6–1.3 points over E 700–2000 on karl06 / karl08, 2.4–3 on patient_2, 5 on karl04 (the most room to compress: φ low, observed collapse only 51 %).
+- **The shape depends on E by 2–8 mm** (dE), the order of the model's error (5–12 mm): more than the 1–2 mm hoped for "one E is enough". A fixed E (~1.2 kPa) gives the collapse % but carries a few mm on the shape. The rule's E at 85 % collapse (~240 Pa) is below the range tried.
+- **Lateral vs supine, turned inflated:** same collapse % (within 0.3 points), shapes close to the supine ones (ASSD vs the supine CT +0 to +2 mm, patient_2 +9 mm). With the previous model (turned while collapsing, body force) patient_2 failed at E 700 and 1200 (path at the minimum load step) and karl04 lateral moved 12 mm with E; the first runs of this table were made with it before 0.3.1.
+- The forward now logs the failed Newton runs by reason when a solve fails (they were not reported).
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).

@@ -229,8 +229,68 @@ def test_fit_real_target():
         s["assd_mm"], s["baseline_assd_mm"], s["physics"]["p0_Pa"], s["collapse_percent"], s["evals"])
 
 
-if __name__ == "__main__":
-    stubs.run_tests(globals())
+def sphere(center, radius, n=200, seed=0):
+    """(points, triangles) of a closed, outward-oriented sphere."""
+    from scipy.spatial import ConvexHull
+    dirs = np.random.default_rng(seed).normal(size=(n, 3))
+    dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+    tris = ConvexHull(dirs).simplices
+    nrm = np.cross(dirs[tris[:, 1]] - dirs[tris[:, 0]], dirs[tris[:, 2]] - dirs[tris[:, 0]])
+    flip = np.einsum("ij,ij->i", nrm, dirs[tris].mean(1)) < 0
+    tris[flip] = tris[flip][:, ::-1]
+    return np.asarray(center) + radius * dirs, tris
+
+
+def test_materials():
+    """physics.materials: the parenchyma's keys, the tumour with the parenchyma's material by default; the
+    old physics.material and a tumour material of its own are refused."""
+    cfg = config(['physics.materials={"parenchyma":{"name":"neo_hookean","nu":0.35}}'])
+    if cfg is None:
+        return "skipped"
+    ph = cfg.physics
+    assert ph.material == "neo_hookean" and ph.nu.value == 0.35 and ph.materials == {"tumour": "parenchyma"}
+    for bad in ('physics.material={"nu":0.3}', 'physics.materials={"tumour":{"name":"neo_hookean","nu":0.45}}',
+                'physics.materials={"vessels":"parenchyma"}'):
+        try:
+            config([bad])
+            raise AssertionError("accepted: " + bad)
+        except ValueError:
+            pass
+    return "parenchyma nu 0.35, tumour = parenchyma; old key, own tumour material, unknown structure refused"
+
+
+def test_tumour_in_run():
+    """A forward run with inputs.tumour (fem/structures.py): the mechanics unchanged, the tumour in the summary
+    and per frame, its last frame = the run's result."""
+    p = W.problem()
+    if p is None:
+        return "skipped"
+    from eurelaps_lung import data_io, vtk_mesh
+    from eurelaps_lung.fem.tumour import closest_point_on_triangles
+    cent = p.nodes[p.tets].mean(1)
+    d, _, _ = closest_point_on_triangles(cent, p.reference, p.tris)
+    P, T = sphere(cent[d.argmax()], 8.0)
+    read = data_io.read_surface
+    data_io.read_surface = lambda path, space: vtk_mesh.Surface(P, T) if str(path).endswith("tumour.vtk") \
+        else read(path, space)
+    try:
+        base = ['physics.collapse={"q0":0.3}', "collapse.sequence_frames=2"]
+        cfg0 = config(base + ["run_name=no_tumour"])
+        forward.run(cfg0)
+        cfg = config(base + ["run_name=tumour", "inputs.tumour=tumour.vtk"])
+        forward.run(cfg)
+    finally:
+        data_io.read_surface = read
+    s0, s = summary(cfg0), summary(cfg)
+    assert "tumour" not in s0 and s["volume_ratio"] == s0["volume_ratio"]
+    t = s["tumour"]
+    assert t["material"] == "parenchyma" and t["frames"] == 3 and t["path_length_mm"] >= t["collapsed"]["displacement_norm_mm"] - 1e-6
+    rows = (cfg.run_dir / "sequence" / "tumour_track.csv").read_text().splitlines()
+    last = dict(zip(rows[0].split(","), map(float, rows[-1].split(","))))
+    assert len(rows) == 4 and abs(last["disp_mm"] - t["collapsed"]["displacement_norm_mm"]) < 1e-3
+    return ("same collapse with and without it; centroid moved %.1f mm, depth %.1f -> %.1f mm, path %.1f mm"
+            % (t["collapsed"]["displacement_norm_mm"], t["inflated"]["depth_mm"], t["collapsed"]["depth_mm"],
+               t["path_length_mm"]))
 
 
 def test_tumour():
@@ -267,3 +327,7 @@ def test_tumour():
     except ValueError:
         pass
     return "linear field carried exactly; centroid %.1f mm deep; outside tumour refused" % d.max()
+
+
+if __name__ == "__main__":
+    stubs.run_tests(globals())

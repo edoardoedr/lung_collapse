@@ -254,7 +254,7 @@ class LoadModel:
             levels.append(self._level(ph.q0.fit, slopes=ph.gradient_axes, q0_value=ph.q0.value, fit=fit))
         if not levels:
             raise ValueError("nothing to fit: mark a physics parameter with {\"fit\": true, ...} (collapse.q0, "
-                             "E_Pa, material.nu) or add a perturbation")
+                             "E_Pa, materials.parenchyma.nu) or add a perturbation")
         return levels
 
     def forward_level(self):
@@ -285,7 +285,8 @@ class LoadModel:
         q0 = vals.get("q0", float(np.average(q, weights=a)))
         out = dict(E_Pa=float(E), q0=q0, p0_Pa=q0 * E, nu=level.nu(x), tissue_density_kg_m3=ph.tissue_density,
                    fitted=[n for n in level.names if not n.startswith("region")] + (["regions"] if level.kind == "regions" else []),
-                   pE_min=float(q.min()), pE_max=float(q.max()), material=ph.material)
+                   pE_min=float(q.min()), pE_max=float(q.max()), material=ph.material,
+                   materials=dict(ph.materials, parenchyma=dict(name=ph.material, params=ph.material_params)))
         if ph.E_rule is not None:
             out["E_rule"] = dict(ph.E_rule)
         if ph.ct_density is not None:                            # only density / E is identified: rescale

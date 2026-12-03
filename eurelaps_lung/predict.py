@@ -32,8 +32,9 @@ Parameters (later ones win):
                    "target" = the collapse % of the collapsed lung given in inputs.collapsed;
                    None = the config's physics.collapse (q0, p0_Pa or volume_ratio)
   p0 P [Pa]        the released pressure instead of the collapse % (q0 = p0 / E): the collapse % is the
-                   result. The E rule needs the collapse %, so with p0 give E too (or a number in the config)
-  E [Pa]           E given (instead of the config's physics.E_Pa)
+                   result. The E rule needs the collapse %, so with p0 E is fixed: PRESSURE_E_PA = 1200 Pa
+                   unless given (analysis/results.md 7i: at 12 mmHg the compression limit sets the volume)
+  E [Pa]           E given (instead of the config's physics.E_Pa, or of 1200 Pa with p0)
   emphysema        True / False: does the CT show emphysema (the user's reading; physics.emphysema)
   ct_density       [kg/m3] density of the inflated lung on the CT (physics.ct_density; eurelaps_lung.ct.inflated_lung)
   ct_emphysema     [%] its emphysema volume, LAA%-950 (physics.ct_emphysema; the same function)
@@ -70,6 +71,10 @@ from .runner import run_steps, start
 
 log = logging.getLogger("eurelaps_lung")
 GEOMETRY_STEPS = ("ct", "geometry", "hilum", "fem_setup")
+# E [Pa] of a collapse driven by the pressure p0 when E is not given (user, 2026-12-03): at 12 mmHg the
+# lung goes to the compression limit, the collapse % hardly depends on E (<= 5 points over 0.7-2 kPa),
+# the shape by 2-8 mm (analysis/results.md 7i); the E rule needs the collapse %, unknown here.
+PRESSURE_E_PA = 1200.0
 DEFAULT_CONFIG = "predict_default.json"
 
 
@@ -91,7 +96,7 @@ def collapse_overrides(collapse_percent):
 def fit_run_overrides(summary, with_q0):
     """Overrides with the physics of a fit run's summary.json."""
     ph = summary["physics"]
-    out = ["physics.E_Pa=%.6g" % ph["E_Pa"], "physics.material.nu=%.6g" % ph["nu"],
+    out = ["physics.E_Pa=%.6g" % ph["E_Pa"], "physics.materials.parenchyma.nu=%.6g" % ph["nu"],
            "physics.tissue_density=%.6g" % ph.get("tissue_density_kg_m3", 250.0)]
     if with_q0:
         out.append('physics.collapse={"q0": %.8g}' % ph["q0"])
@@ -106,7 +111,9 @@ def rules(path=None):
 
 def estimate(collapse=None, p0=None, E=None, params=None):
     """The rules' expectation before a run: collapse % [, E] -> E, q0, p0; or p0 and E -> q0, collapse %.
-    params: a rule file instead of the one in use. See calibration.estimate."""
+    params: a rule file instead of the one in use. See calibration.estimate. p0 without E: E = PRESSURE_E_PA."""
+    if p0 is not None and E is None:
+        E = PRESSURE_E_PA
     return calibration.estimate(rules(params), collapse_percent=collapse, p0=p0, E=E)
 
 
@@ -192,18 +199,19 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
 
     config: path of a JSON config, or a dict (e.g. default_config() filled in; relative data_dir /
     output_dir are then taken from base_dir, default the current folder). collapse (a % or "target") or
-    p0 [Pa]: how the collapse is driven; E [Pa]: E given instead of the config's (needed with p0 when the
-    config has the E rule). emphysema (True / False, the user's reading of the CT: required), ct_density,
+    p0 [Pa]: how the collapse is driven; E [Pa]: E given instead of the config's (with p0 and no E:
+    PRESSURE_E_PA). emphysema (True / False, the user's reading of the CT: required), ct_density,
     ct_emphysema (from inputs.ct when not given): the compression barrier, always on (barrier=False is
-    refused); see the module docstring. tumour: a surface file to track through the collapse (inputs.tumour;
-    fem/tumour.py)."""
+    refused); see the module docstring. tumour: a surface file to track
+    through the collapse (inputs.tumour; fem/tumour.py)."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")
     if p0 is not None and collapse is not None:
         raise ValueError("give the collapse % or the pressure p0, not both: with p0 the collapse % is the result")
-    if p0 is not None and params is not None and E is None:
-        raise ValueError("the rule file gives E from the collapse %, unknown when p0 is given: give E too")
-    base = ["run_name=%s" % run_name] + (["collapse.sequence_frames=%d" % frames] if frames is not None else [])
+    E_fixed = p0 is not None and E is None
+    if E_fixed:
+        E = PRESSURE_E_PA                                       # pressure-driven: E fixed (results 7i)
+    base =["run_name=%s" % run_name] + (["collapse.sequence_frames=%d" % frames] if frames is not None else [])
     target = isinstance(collapse, str)
     if target and collapse != "target":
         raise ValueError("collapse: a percentage, 'target' or None")
@@ -216,6 +224,9 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     if missing:
         raise ValueError(missing)                               # before minutes of geometry
     start(cfg, log_name, overrides)
+    if E_fixed:
+        log.info("collapse driven by the pressure p0 %.0f Pa: E %.0f Pa (fixed in this mode: the final volume is "
+                 "set by the compression limit, E moves the shape by a few mm)", p0, E)
     if cfg.physics.barrier is None:
         log.warning("no compression barrier (physics.barrier null): not the calibrated model, the rules were "
                     "fitted with it")
@@ -239,7 +250,7 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
         # pressure given: E is given too (checked above); the rule file still gives nu and the density
         rule = calibration.load_rule(params)
         phys = ["physics.tissue_density=%.6g" % rule["tissue_density"]] + (
-            ["physics.material.nu=%.6g" % rule["nu"]] if rule.get("nu") is not None else [])
+            ["physics.materials.parenchyma.nu=%.6g" % rule["nu"]] if rule.get("nu") is not None else [])
         log.info("rule %s of %s with p0 given: E given, %s", rule["rule"], params, " ".join(phys))
     elif params is not None:
         if collapse is None:
@@ -297,7 +308,7 @@ def main(argv=None):
     drive.add_argument("--collapse", metavar="PERCENT|target",
                        help="collapse %% (100 * (1 - V_collapsed / V_inflated)), or 'target' = that of inputs.collapsed")
     drive.add_argument("--p0", type=float, metavar="PA", help="released pressure p0 [Pa]: the collapse %% is the result")
-    ap.add_argument("--E", type=float, metavar="PA", help="E [Pa] instead of the config's (needed with --p0 and the E rule)")
+    ap.add_argument("--E", type=float, metavar="PA", help="E [Pa] instead of the config's (with --p0: default %.0f Pa)" % PRESSURE_E_PA)
     ap.add_argument("--emphysema", choices=("yes", "no"),
                     help="does the CT show emphysema (your reading; needed unless the config sets physics.emphysema)")
     ap.add_argument("--ct-density", type=float, metavar="KG_M3", help="density of the inflated lung on the CT")

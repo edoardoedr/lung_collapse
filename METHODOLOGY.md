@@ -278,7 +278,7 @@ A collapse sequence is obtained by solving at $\lambda = 0 \ldots 1$ of the fina
 
 ### 5.1 Tracking a tumour
 
-A segmented tumour (`inputs.tumour`, a closed surface; 2026-12-02) is followed as a passive inclusion: it has the stiffness of the lung and changes nothing in the solution. Each of its surface points $y$, and its centroid (the volume centroid of the inflated tumour), is tied once to the tetrahedron $e$ of the inflated mesh that contains it, by its barycentric coordinates $\lambda_a(y)$; in a deformed state
+A segmented tumour (`inputs.tumour`, its segment exported as a closed surface; 2026-12-02) is followed as a passive inclusion: its material is the parenchyma's (`physics.materials.tumour` = `"parenchyma"`, the only choice so far), so it changes nothing in the solution. Each of its surface points $y$, and its centroid (the volume centroid of the inflated tumour), is tied once to the tetrahedron $e$ of the inflated mesh that contains it, by its barycentric coordinates $\lambda_a(y)$; in a deformed state
 
 $$
 y' = \sum_{a=1}^{4} \lambda_a(y)\,\left(X_a + u_a\right),
@@ -406,6 +406,7 @@ These terms are not part of the physical model and are never used in prediction.
 | `fem/solvers/nodal.py` | Newton, load path, wall, body force, compression barrier, sensitivities (sections 3.4.1, 4) |
 | `fem/solvers/torch_solver.py`, `warp_solver.py`, `getfem_solver.py`, `materials.py` | the three cores and the strain energies (3.4, 4.4) |
 | `fem/forward.py` | forward problem (section 5) |
+| `fem/structures.py`, `fem/tumour.py` | structures inside the lung, the tumour tracked (5.1) |
 | `fem/fit.py` | inverse problem (section 6) |
 | `calibration.py` | the population rule from the per-patient fits (section 6) |
 | `scripts/ct_density.py`, `scripts/emphysema_map.py` (repository root) | densities and emphysema from the CT (section 2) |

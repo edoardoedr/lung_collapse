@@ -132,6 +132,7 @@ def test_drive_by_pressure():
     e = predict.estimate(collapse=40.0)
     assert abs(e["E_Pa"] - 10 ** (E_RULE_A + E_RULE_B * 40.0)) < 1e-6
     assert abs(predict.estimate(p0=e["p0_Pa"], E=e["E_Pa"])["collapse_percent"] - 40.0) < 1e-9
+    assert predict.estimate(p0=1600.0)["E_Pa"] == predict.PRESSURE_E_PA == 1200.0   # p0 without E: E fixed
     return "p0 330 Pa, E 1300 Pa; at 40 %% the rules expect p0 %.0f Pa" % e["p0_Pa"]
 
 
@@ -190,6 +191,8 @@ def test_run_driven_by_pressure():
     cfg["solver"] = {"core": "numpy_core:NumpySolver", "wall_update": "potential", "adaptive_steps": True,
                      "warm_substeps": True, "newton_maxit": 50, "load_steps": 4, "max_solve_s": 60}
     s = predict.run(cfg, p0=300.0, E=1300.0, frames=0, run_name="p0")
+    s2 = predict.run(cfg, p0=300.0, frames=0, run_name="p0_Efixed")              # E not given: 1200 Pa
+    assert s2["physics"]["E_Pa"] == predict.PRESSURE_E_PA
     pr = s["prediction"]
     assert pr["driven_by"] == "p0" and pr["p0_asked"] == 300.0 and s["physics"]["E_Pa"] == 1300.0
     assert abs(s["physics"]["p0_Pa"] - 300.0) < 1e-6 and pr["estimate"]["from"] == "p0"

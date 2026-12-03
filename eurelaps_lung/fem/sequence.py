@@ -9,7 +9,7 @@ Output, output_dir/runs/<run_name>/sequence/ (self-contained: copy the folder to
   volume_000.vtk ...          volume frames (volume=True)
   collapse.pvd                ParaView: open, Apply, Play (time = load fraction)
   target.vtp, hilum_anchor.mrk.json
-  tumour_000.vtp ...          with inputs.tumour: the tumour per frame (fem/tumour.py), its centroid path
+  tumour_000.vtp ...          with inputs.tumour: the tumour per frame (fem/structures.py), its centroid path
   tumour_path.vtp,            (polyline) and per frame the centroid, its displacement, depth below the
   tumour_track.csv            pleura, closest pleura point (LPS mm) and the collapse % of the lung
   load_collapse_in_slicer.py  then, on the Slicer machine, one command:
@@ -28,7 +28,7 @@ import numpy as np
 from ..data_io import write_surface
 from .geometry import WallDistance, polydata
 from .problem import CollapseProblem
-from . import tumour
+from . import structures
 
 log = logging.getLogger(__name__)
 
@@ -106,9 +106,7 @@ def make_sequence(cfg, frames=30, mode="fem", volume=False, fps=8.0, solver=None
             except NotImplementedError:
                 pass
 
-    trk = tumour.load(cfg, problem)
-    if trk is not None:
-        _tumour_frames(trk, problem, out, lams, seq, U_final)
+    structures.write_frames(cfg, problem, out, lams, seq, U_final)     # the tumour per frame
 
     with open(out / "collapse.pvd", "w") as f:
         f.write('<?xml version="1.0"?>\n<VTKFile type="Collection" version="0.1">\n <Collection>\n')
@@ -128,57 +126,6 @@ def make_sequence(cfg, frames=30, mode="fem", volume=False, fps=8.0, solver=None
              "p = r'%s'; exec(open(p).read(), {'__file__': p})); ParaView: open %s, Apply, Play",
              out, script, script, out / "collapse.pvd")
     return out
-
-
-def _tumour_frames(trk, problem, out, lams, seq, U_final):
-    """tumour_###.vtp, tumour_path.vtp and tumour_track.csv: the tumour in each frame. A frame without its
-    own solver state (linear morph, or the run's solution put back as the last frame) uses the run's
-    nodal displacement scaled by the load fraction (the exact one for the last frame)."""
-    from ..data_io import write_surface
-    from .geometry import polydata, signed_volume
-    U_final = tumour.nodal_displacement(problem, U_final)
-    X_ref, tris = problem.reference, problem.tris
-    V0 = signed_volume(X_ref, tris)
-    rows, path, travelled = [], [], 0.0
-    for i, (lam, (Us, state)) in enumerate(zip(lams, seq)):
-        U = tumour.nodal_displacement(problem, state)
-        if U is None:
-            if U_final is None:
-                log.warning("tumour: no nodal displacement for frame %d (core without it): not tracked", i)
-                return
-            U = U_final * lam
-        pts, m = trk.measure(U, Us)
-        vol = 100.0 * signed_volume(X_ref + Us, tris) / V0
-        write_surface(tumour.surface(trk, pts, dict(LoadFraction=lam, Centroid_LPS=m["centroid_mm"])),
-                      out / ("tumour_%03d.vtp" % i), "LPS")
-        if path:
-            travelled += float(np.linalg.norm(np.subtract(m["centroid_mm"], path[-1])))
-        path.append(m["centroid_mm"])
-        rows.append([i, 100.0 * lam, vol, 100.0 - vol, *m["centroid_mm"], *m["displacement_mm"],
-                     m["displacement_norm_mm"], m["depth_mm"], m["edge_to_pleura_mm"], *m["closest_pleura_mm"],
-                     travelled, m["volume_mL"], m["volume_change_percent"]])
-    P = np.asarray(path)
-    write_surface(polydata_lines(P), out / "tumour_path.vtp", "LPS")
-    with open(out / "tumour_track.csv", "w") as f:
-        f.write(",".join(tumour.TRACK_COLUMNS) + "\n")
-        for r in rows:
-            f.write("%d," % r[0] + ",".join("%.3f" % v for v in r[1:]) + "\n")
-    log.info("tumour: centroid travelled %.1f mm (%.1f mm from start to end), depth below the pleura %.1f -> "
-             "%.1f mm, volume %+.1f %%; tumour_track.csv written", travelled, rows[-1][10], rows[0][11], rows[-1][11],
-             rows[-1][18])
-    summary_path = out.parent / "summary.json"                 # the path length is known only from the frames
-    if summary_path.is_file():
-        s = json.loads(summary_path.read_text())
-        if s.get("tumour"):
-            s["tumour"]["path_length_mm"] = travelled
-            s["tumour"]["frames"] = len(rows)
-            summary_path.write_text(json.dumps(s, indent=2))
-
-
-def polydata_lines(P):
-    """A polyline through the points P (n, 3)."""
-    from .. import vtk_mesh as vm
-    return vm.Surface(np.asarray(P, float), lines=np.c_[np.arange(len(P) - 1), np.arange(1, len(P))])
 
 
 SLICER_SCRIPT = r'''"""Lung collapse sequence for 3D Slicer, written by eurelaps_lung.
