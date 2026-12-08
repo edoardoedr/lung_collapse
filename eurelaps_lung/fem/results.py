@@ -107,6 +107,13 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             rep["density_max_kg_m3"] = rho0 / rep["J_min"] if rho0 else None
             res["compression"] = rep
     res.update(extra or {})
+    res["model"] = cfg.model
+    if cfg.model == "accurate":                                # the trees' materials and their tetrahedra
+        from ..config import TREES
+        lab = np.asarray(problem.tet_label)
+        res["trees"] = {t: dict(cfg.physics.tree_materials[t], source=str(cfg.trees[t]),
+                                tets=int((lab == k).sum()) if len(lab) else 0)
+                        for k, t in enumerate(TREES, start=1) if t in cfg.trees}
     res.update(structures.write_state(cfg, problem, state, out))  # the tumour: files, summary entry
 
     write_surface(s, out / "surface.vtp", "LPS")

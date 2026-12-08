@@ -221,6 +221,11 @@ class NodalSolver(ForwardSolver):
             if not (0.0 < self.barrier[0] < 1.0 and self.barrier[1] > 0.0 and 0.0 < self.barrier[2] < 1.0 - self.barrier[0]):
                 raise ValueError("%s solver: barrier needs 0 < phi < 1, stiffness > 0, 0 < onset < 1 - phi" % self.name)
         self.ndof = 3 * self.nn
+        # the barrier acts on the parenchyma only: with trees of their own material (model accurate) not on them
+        self.barrier_tets = None
+        if o.get("tree_materials") and len(problem.tet_label) == len(T):
+            self.barrier_tets = np.flatnonzero(~np.isin(np.asarray(problem.tet_label),
+                                                        [int(k) for k in o["tree_materials"]]))
 
         # boundary faces = surface triangles, 1:1, oriented outward
         faces = np.asarray(problem.faces, np.int64).copy()
@@ -497,7 +502,22 @@ class NodalSolver(ForwardSolver):
         """barrier_terms at the state U (self.barrier set)."""
         phi, kappa, onset = self.barrier
         F = np.eye(3) + np.einsum("eai,eaj->eij", U.reshape(-1, 3)[self.tets], self.Gr)
-        return barrier_terms(F, self.Gr, self.vol0, phi, kappa, onset, compute_K)
+        if self.barrier_tets is None:
+            return barrier_terms(F, self.Gr, self.vol0, phi, kappa, onset, compute_K)
+        b = self.barrier_tets
+        J, e, f, K = barrier_terms(F[b], self.Gr[b], self.vol0[b], phi, kappa, onset, compute_K)
+        if f is None:
+            return J, None, None, None
+        E = len(self.tets)
+        fa = np.zeros((E, 4, 3))
+        fa[b] = f
+        Ka = None
+        if K is not None:
+            Ka = np.zeros((E, 4, 4, 3, 3))
+            Ka[b] = K
+        ea = np.zeros(E)
+        ea[b] = e
+        return J, ea, fa, Ka
 
     def barrier_report(self, U=None):
         """Volume ratio of the tets at U (default: the last converged state) against the barrier:

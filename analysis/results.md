@@ -399,6 +399,18 @@ Confirmed in 3D Slicer (torch, the extension with the branch installed, 2026-12-
 
 **Tumour tracking (fem/tumour.py), numpy core.** A 10 mm sphere (4.2 mL) 45 mm below the pleura, 83 mm from the hilum; collapse 50 %, 10 frames. Lung displacement identical with and without the tumour (0 mm). Supine: centroid moved 19.8 mm (L −12.1, P +9.5, S +12.4), depth 45.5 → 38.1 mm, tumour volume 4.2 → 2.4 mL; lateral (turned inflated): 18.5 mm (L −14.6, P −7.6, S +8.5), depth 33.3 mm. Distance travelled by the centroid over 10 frames (supine): 21.1 mm (path length) for 19.8 mm of straight displacement; tumour volume −22 % at 27 % collapse, −41 % at 50 % (passive: the tumour shrinks with the parenchyma; a solid tumour would not). The last frame equals the run's result. `test_tumour`: a linear displacement field is carried exactly, an outside tumour refused.
 
+### 5n. Model accurate: trees in the mechanics, first run (karl01, 2026-12-08, cloud, torch CPU)
+
+Trees: karl01's pruned airways, arteries, veins (segmented on the pneumothorax CT, i.e. collapsed) pulled back to the inflated lung through the v2 Netgen fit `fitE_netgen` (barycentric map of the fitted deformation, points outside the fitted lung moved with the closest surface node): a sample to develop on, not the final inflated trees. Parenchyma E 1273 Pa, q0 0.2426 (that fit), supine, no barrier (no CT here). **Placeholder** tree materials: airways 50×, vessels 10× the parenchyma, ν 0.45.
+
+| Model | Mesh | Collapse | ASSD | Time (1 solve) |
+|---|---|---|---|---|
+| fast | 735 nodes, 2779 tets (as the v2 setup) | 27.8 % | 5.505 mm (= the v2 fit) | 12 s |
+| accurate, trees = parenchyma (mesh only) | 8895 nodes, 50 063 tets | 28.2 % | 5.555 mm | 6.9 min |
+| accurate, placeholder materials | same | 24.2 % | 5.284 mm | 4.3 min (64 Newton iterations) |
+
+Mesh: 1850 size points (h 2.0–8.0 mm, median 2.5), Netgen 13 s; tetrahedra in the trees: airways 102 (2.8 mL), arteries 2392 (43.1 mL), veins 2598 (40.8 mL), voxel volumes 3.0 / 43.2 / 42.4 mL. The refined mesh alone collapses 0.4 points more (the coarse mesh is slightly stiff); the stiff trees reduce the collapse at the same pressure by 4 points: with the rule's collapse % the pressure search will raise p0 to compensate. Time is assembly (torch autodiff per element), ~4 s per Newton iteration at 50 k tets: a collapse to a given % (3–5 solves) takes 15–30 min on a CPU, a 30-frame sequence much more.
+
 ## 6. Wall and tangential support
 
 **Medians over 14 patients** (patient_2 excluded from the wall runs):

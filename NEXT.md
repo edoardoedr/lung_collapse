@@ -8,7 +8,12 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
-- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): to discuss.
+- [x] Airways and vessels in the mechanics: `model: "accurate"` (branch, 2026-12-08): `inputs.trees`, mesh refined along them (`fem_setup.trees`, Netgen local size), tetrahedra tagged by centroid, a material per tree (`physics.materials.<tree>`, E absolute), torch core; METHODOLOGY.md 3.4.2, results 5n.
+- [ ] Literature E and nu of airways, arteries, veins (placeholders in `predict.TREE_MATERIALS`).
+- [ ] Inflated trees of the cohort: now pulled back through the v2 fits (sample, results 5n); better: iterate fit-with-trees ↔ pull back, or inflate the collapsed lung with the trees.
+- [ ] Fit of E with the trees (their E is absolute, so the ratio changes with E: Jacobian term), then the new rule and leave-one-out with Edoardo (server).
+- [ ] Speed of model accurate (~4 s per Newton iteration at 50 k tets): closed-form Neo-Hookean tangent, torch.compile, GPU on the server; sequence frames.
+- [ ] Slicer extension: Fast / Accurate choice, tree inputs (segments), after the package part is validated.
 - [x] Tumour (0.4.0): its segment as a closed surface (`inputs.tumour`), passive (material = the parenchyma's), tracked through the run and the sequence; `physics.materials` ready for other materials (METHODOLOGY.md 5.1).
 - [ ] Materials of their own for the tumour / vessels: their elements in the mesh (Netgen subdomains, or a local refinement: results 5m) and a material per element in the cores.
 - [ ] Slicer extension: merge its branch `exp/live-surgery-simulation` (tumour input) with `physics.materials` (it writes `physics.material.nu`) and pin 0.4.0.

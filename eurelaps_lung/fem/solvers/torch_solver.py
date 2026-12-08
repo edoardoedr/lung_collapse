@@ -9,6 +9,9 @@ Warp core); options documented there, plus
                    is refused here; TorchFEM below runs on mps for residual-only uses
   material         name in materials.MATERIALS (default "neo_hookean" = GetFEM / Warp)
   material_params  dict of the material's fixed parameters (e.g. {"c01_fraction": 0.3})
+  tree_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
+                   problem.tet_label (model accurate: the trees) take that material, E_ratio times
+                   stiffer than the parenchyma (E = 1) and with a fixed nu; the others are parenchyma
 
 TorchFEM is the assembly alone, on any device and dtype and differentiable with respect to U:
 e.g. the residual of a GNN prediction as a physics loss (no linear solve, float32 / mps fine).
@@ -47,7 +50,9 @@ class TorchFEM:
     tensor. residual(U, fq, nu) = f_int + follower pressure forces, (N, 3), differentiable."""
 
     def __init__(self, nodes, tets, faces, material="neo_hookean", material_params=None,
-                 device="cpu", dtype=torch.float64):
+                 device="cpu", dtype=torch.float64, groups=None):
+        """groups: None (every tet parenchyma), or [(tet indices, material, params, E_ratio, nu)] covering
+        every tet once, nu None = the parenchyma's (the solve's nu)."""
         self.device, self.dtype = torch.device(device), dtype
         t = functools.partial(torch.as_tensor, device=self.device)
         X = np.asarray(nodes, float)
@@ -62,8 +67,27 @@ class TorchFEM:
         self.V = t(np.linalg.det(Dm) / 6.0, dtype=dtype)
         self.nn = len(X)
         self.W = get_material(material, material_params)
-        self._P = vmap(grad(self.W), in_dims=(0, None))                  # dW/dF
-        self._C = vmap(jacfwd(grad(self.W)), in_dims=(0, None))          # d2W/dF2
+        if groups is None:
+            groups = [(np.arange(len(T)), material, material_params, 1.0, None)]
+        self.groups = []
+        for idx, mat, params, ratio, gnu in groups:
+            W = get_material(mat, params)
+            self.groups.append((t(np.asarray(idx, np.int64)), vmap(grad(W), in_dims=(0, None)),
+                                vmap(jacfwd(grad(W)), in_dims=(0, None)), float(ratio), gnu))
+        self.ne = len(T)
+
+    def _per_group(self, which, F, nu):
+        """dW/dF (which 1) or d2W/dF2 (which 2) of every tet, each with its group's material."""
+        out = None
+        for idx, P, C, ratio, gnu in self.groups:
+            v = (P if which == 1 else C)(F[idx], nu if gnu is None else self.tensor(gnu))
+            v = v * ratio if ratio != 1.0 else v
+            if len(self.groups) == 1:
+                return v
+            if out is None:
+                out = torch.zeros((self.ne,) + tuple(v.shape[1:]), dtype=v.dtype, device=self.device)
+            out = out.index_copy(0, idx, v)
+        return out
 
     def tensor(self, a):
         return torch.as_tensor(a, dtype=self.dtype, device=self.device)
@@ -81,7 +105,7 @@ class TorchFEM:
         """f_int (N, 3) = sum_e V_e P_e grad N_a."""
         if F is None:
             F, _ = self.deformation_gradient(U)
-        P = self._P(F, self.tensor(nu))
+        P = self._per_group(1, F, self.tensor(nu))
         return self._scatter(self.T, self.V[:, None, None] * torch.einsum("eij,eaj->eai", P, self.G))
 
     def pressure_forces(self, U, fq):
@@ -97,7 +121,7 @@ class TorchFEM:
     # ---- tangent blocks (solver use) ----
     def elastic_blocks(self, F, nu):
         """Kb (E, 4, 4, 3, 3): V sum_jl dP_ij/dF_kl gradN_a,j gradN_b,l."""
-        C = self._C(F, self.tensor(nu))
+        C = self._per_group(2, F, self.tensor(nu))
         return self.V[:, None, None, None, None] * torch.einsum("eijkl,eaj,ebl->eabik", C, self.G, self.G)
 
     def pressure_blocks(self, U, fq):
@@ -111,7 +135,7 @@ class TorchFEM:
 
 class TorchSolver(NodalSolver):
     name = "torch"
-    extra_defaults = {"device": None, "material": "neo_hookean", "material_params": {}}
+    extra_defaults = {"device": None, "material": "neo_hookean", "material_params": {}, "tree_materials": {}}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
@@ -120,14 +144,30 @@ class TorchSolver(NodalSolver):
         if torch.device(dev).type not in ("cpu", "cuda"):
             raise ValueError("torch solver: device must be cpu or cuda, not '%s' (the solve needs float64 "
                              "and a sparse direct solver; mps has neither)" % dev)
-        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev)
+        groups, extra = None, ""
+        if o["tree_materials"]:
+            lab = np.asarray(problem.tet_label, np.int64)
+            if len(lab) != len(self.tets):
+                raise ValueError("torch solver: tree_materials needs problem.npz with tet_label (fem_setup in model "
+                                 "accurate)")
+            mats = {int(k): v for k, v in o["tree_materials"].items()}
+            par = ~np.isin(lab, list(mats))
+            groups = [(np.flatnonzero(par), o["material"], o["material_params"], 1.0, None)]
+            for k, m in sorted(mats.items()):
+                idx = np.flatnonzero(lab == k)
+                if len(idx):
+                    groups.append((idx, m.get("material", "neo_hookean"), m.get("material_params", {}),
+                                   float(m["E_ratio"]), float(m["nu"])))
+            extra = "; trees: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
+                                            for k, m in sorted(mats.items()))
+        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, groups=groups)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
         fe = self.fem
         if self.wall is not None:
             self.tActive = fe.tensor(~self.clamped)
             self.tArea0 = fe.tensor(self.area0)
             self.tQB, self.tQW = fe.tensor(self.qb), fe.tensor(self.qw)
-        self._log_setup(fe.device, ", material %s %s" % (o["material"], o["material_params"] or ""))
+        self._log_setup(fe.device, ", material %s %s%s" % (o["material"], o["material_params"] or "", extra))
 
     def _wall(self, U, compute_K):
         """c (pos(g)^2 - pos(g-e)^2) wallN.du on the reference faces (wall_quadrature), wallN / wallG
