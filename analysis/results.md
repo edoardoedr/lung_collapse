@@ -417,6 +417,19 @@ Mesh: 1850 size points (h 2.0–8.0 mm, median 2.5), Netgen 13 s; tetrahedra in 
 
 **A tumour with its own material** (synthetic: a ball of 1 cm radius, 22.8 mm below the pleura of karl01, with the three trees, all placeholders: tumour 5× the parenchyma, ν 0.45). The rule for the trees, h = 1.5 r at the medial points, refines nothing in a ball (one medial point, h = 15 → 8 mm): 65 tetrahedra in the tumour. With the compact rule (h = R / 3 in all its voxels, `fem_setup.structures.compact_elements`): 3.3 mm, 558 tetrahedra, mesh 9052 nodes / 50 986 tets (+157 nodes). Collapse 24.0 % (24.2 without the stiff tumour), tumour centroid moved 16.1 mm, depth 22.8 → 21.6 mm, tumour volume −3.4 % (a passive tumour follows the parenchyma: −41 % at 50 % collapse in 5m). One solve 3.5 min.
 
+**Element size in the vessels: asked vs obtained** (karl01, mesh only, 2026-12-09). The rule h = clip(1.5 r, 2, 8) mm is imposed by Netgen `RestrictLocalH` at the medial points only (one per 2 mm cell), and Netgen does not reach it: the tetrahedra tagged as vessels have a median size of 4.3 mm (edge of the regular tetrahedron of the same volume; airways 4.9, parenchyma 5.1, fast mesh 18 mm) while the median vessel is 3 mm wide: **less than one element across a vessel**. Volume right (arteries 43.1 vs 43.2 mL of voxels), shape and bending stiffness not (P1 tetrahedra, one across: too stiff). The size imposed in every voxel of the vessels instead (a test script, not in the package; grading 0.3):
+
+| Size asked in the vessels | Obtained (median) | Across a 3 mm vessel | Nodes | Tets | Tets in the vessels | Parenchyma (median) | Netgen |
+|---|---|---|---|---|---|---|---|
+| medial rule (now) | 4.3 mm | < 1 | 8 895 | 50 063 | 4 990 | 5.1 mm | 13 s |
+| 2 mm | 2.7 mm | ~1 | 18 839 | 108 168 | 24 603 | 3.9 mm | 35 s |
+| 1.5 mm | 2.0 mm | ~1.5 | 36 872 | 212 982 | 66 525 | 3.0 mm | 58 s |
+| 1 mm | 1.3 mm | 2–3 | 102 708 | 598 695 | 236 073 | 1.9 mm | 178 s |
+
+At 1 mm the whole lung is refined (vessels everywhere, the grading fills the gaps): ~300 k unknowns, a server (GPU) run. The size has to come from a convergence study (NEXT.md).
+
+**Model accurate in the Slicer extension** (karl01 left lung from its segmentation, Mac M2, collapse 60 %, E 530 Pa from the rule, placeholder materials: at this E the vessels are 24.5x and the airways 121x the parenchyma). Mesh 9164 nodes / 51 716 tets (tumour 115, airways 64, arteries 1867, veins 2485). Fast vs accurate: p0 326 vs 445 Pa for the same collapse (59.5 / 59.9 %); tumour moved 47.9 vs 45.9 mm, volume −66 vs −13 %; airways moved 5.6 vs 1.8 mm on average, arteries 14.5 vs 8.9, veins 20.7 vs 15.7; parenchyma near the compression limit 33 vs 53 % of the volume. Time 63 s vs 11 min (first solve 4.4 min, 4 more 10–60 s, 10 frames 4.7 min).
+
 ## 6. Wall and tangential support
 
 **Medians over 14 patients** (patient_2 excluded from the wall runs):

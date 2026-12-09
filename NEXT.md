@@ -25,6 +25,8 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 ### Model accurate: tests (server, GPU), in this order
 
+- [ ] **T-1, mesh of the vessels (before T0).** Today less than one element across a vessel (results 5n: 4.3 mm obtained for 2.2 asked). Two ways to compare: (a) the size imposed in the whole volume of the vessels, levels 2 / 1.5 / 1 mm (karl01: 0.1 / 0.2 / 0.6 M tets); (b) Edoardo's idea: the centerlines (from the surfaces, e.g. VMTK / Slicer's Extract Centerline) to drive Netgen (size along the centreline with its radius, or the vessels as their own subdomains). Convergence study on karl01 and 2–3 patients: collapse %, lung surface, tumour and vessel displacements at fixed pressure; keep the coarsest mesh within ~1 mm and ~1 point of collapse.
+
 Separate the two effects: the finer mesh and the stiff trees.
 
 - [ ] **T0, the mesh alone.** Fit of E and q0 on the 16 patients with the accurate mesh and the trees with the parenchyma's material. How much E and q0 change from the discretisation only (karl01: +0.4 points of collapse at the same pressure). Small: the fast mesh is fine and what changes later is the materials'.
