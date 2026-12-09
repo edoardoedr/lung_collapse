@@ -2,7 +2,7 @@
 
 Results of the fits, the evidence behind the design choices and the problems found. Methods and equations are in [METHODOLOGY.md](../METHODOLOGY.md), the plan in [NEXT.md](../NEXT.md). Written by hand until a script produces it.
 
-Sections 1–4 (fits of the code before the 2026-11-16 rewrite) were measured by `scripts/summarize_fits.py` (removed 2026-11-19 with its outputs `analysis/runs.csv`, `compare.csv`, `report.md`, `*.png`; in git: `git show 8cc1308:scripts/summarize_fits.py`). Later runs: `scripts/summarize_runs.py` (`analysis/runs_v2.csv`, `runs_final.csv`).
+Sections 1–4 (fits of the code before the 2026-11-16 rewrite) were measured by `scripts/summarize_fits.py` (removed 2026-11-19 with its outputs `analysis/runs.csv`, `compare.csv`, `report.md`, `*.png`; in git: `git show 8cc1308:scripts/summarize_fits.py`). Later runs: `scripts/summarize_runs.py` (`analysis/runs_v2.csv`, `runs_final.csv`; campaign v3: `runs_v3.csv`).
 
 ASSD = mean of fitted → target and target → fitted surface distance, free points only; collapse = 1 − V_collapsed / V_inflated. Failed solves, K, times and stop reasons come from each fit's `result_summary.json`.
 
@@ -639,7 +639,7 @@ For the 3D Slicer extension (the user can drive a run by the collapse % or by th
 
 ### 7g. Campaign v3: recalibration with the inflated hilum and the compression barrier (server, 2026-12-02)
 
-`FEM_v3_{HD,CZ}`, everything rebuilt by the pipeline: `ct` (server CTs in `raw/`, read with itk: density and LAA% equal to the Mac values on all 16), `check_inputs` → `fem_setup` (Netgen; karl04 1185 volume nodes), then `main_calibrate.py --fit E` (fits → rule → leave-one-out). Runs: `fitE` / `loo` with `physics.barrier={"phi": "ct"}` (onset 0.1), `fitE_nobar` / `loo_nobar` without (`--set physics.barrier=null`). Rule files `calibration/E_v3.json`, `E_v3_nobar.json`. Reference: `E_netgen` / `loo_netgen` (7d: collapsed-lung hilum, no barrier).
+`FEM_v3_{HD,CZ}`, everything rebuilt by the pipeline: `ct` (server CTs in `raw/`, read with itk: density and LAA% equal to the Mac values on all 16), `check_inputs` → `fem_setup` (Netgen; karl04 1185 volume nodes), then `main_calibrate.py --fit E` (fits → rule → leave-one-out). Runs: `fitE` / `loo` with `physics.barrier={"phi": "ct"}` (onset 0.1), `fitE_nobar` / `loo_nobar` without (`--set physics.barrier=null`). Rule files `calibration/E_v3.json`, `E_v3_nobar.json`. Reference: `E_netgen` / `loo_netgen` (7d: collapsed-lung hilum, no barrier). Table of all the v3 runs (fits, leave-one-outs, C3 of 7i): `analysis/runs_v3.csv` (`scripts/summarize_runs.py` on `FEM_v3_HD` + `FEM_v3_CZ`, 2026-12-09); the calibrated model is `fitE_on003` / `loo_on003` (`fitE` / `loo` = onset 0.1, `*_nobar` = no barrier; `loo` has no patient_2, which failed with onset 0.1).
 
 | | v2 Netgen | v3, no barrier | v3, barrier |
 |---|---|---|---|
