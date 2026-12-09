@@ -24,7 +24,7 @@ import logging
 
 import numpy as np
 import torch
-from torch.func import grad, jacfwd, jvp, vmap
+from torch.func import grad, hessian, jacfwd, jacrev, jvp, vmap
 
 from .materials import MATERIALS, det3
 from .nodal import LinearSolver, NodalSolver
@@ -93,7 +93,12 @@ class TorchFEM:
         self.nn = len(X)
         self.W = get_material(material, material_params)
         self._P = vmap(grad(self.W), in_dims=(0, None))                  # dW/dF
-        self._C = vmap(jacfwd(grad(self.W)), in_dims=(0, None))          # d2W/dF2
+        # d2W/dF2. float64: forward over reverse (validated, results unchanged). Below float64:
+        # hessian, because jacfwd(grad(W)) returns float64 from float32 in torch 2.6 (forward mode
+        # over the backward of `J - 1.0`; jacrev(grad) and hessian keep float32: server, 2026-12-09)
+        # and mps has no float64
+        self._C = vmap(jacfwd(grad(self.W)) if dtype == torch.float64 else hessian(self.W), in_dims=(0, None))
+        self._dP_dnu = vmap(jacrev(grad(self.W), argnums=1), in_dims=(0, None))   # (E, 3, 3)
 
     def _typed(self, t, what, F):
         """t in the assembly's dtype: torch.func can return float64 from a float32 F (seen on the
@@ -134,6 +139,12 @@ class TorchFEM:
         A = 0.5 * torch.linalg.cross(x[:, 1] - x[:, 0], x[:, 2] - x[:, 0], dim=-1)
         w = (self.tensor(fq) / 3.0)[:, None, None]
         return self._scatter(self.faces, (w * A[:, None, :]).expand(-1, 3, -1))
+
+    def internal_forces_dnu(self, U, nu):
+        """d f_int / d nu (N, 3) by reverse mode per element (keeps the dtype; see self._C)."""
+        F, _ = self.deformation_gradient(U)
+        dP = self._typed(self._dP_dnu(F, self.tensor(nu)), "dP/dnu", F)
+        return self._scatter(self.T, self.V[:, None, None] * torch.einsum("eij,eaj->eai", dP, self.G))
 
     def residual(self, U, fq, nu):
         return self.internal_forces(U, nu) + self.pressure_forces(U, fq)
@@ -225,9 +236,12 @@ class TorchSolver(NodalSolver):
         return R, A
 
     def _dfint_dnu(self, U):
-        """Forward-mode derivative of f_int with respect to nu (any material)."""
+        """Derivative of f_int with respect to nu (any material): forward mode in float64 (validated),
+        reverse mode per element below it (forward over reverse leaves float32: see TorchFEM._C)."""
         fe = self.fem
         Ut = fe.tensor(U.reshape(-1, 3))
+        if fe.dtype != torch.float64:
+            return _host(fe.internal_forces_dnu(Ut, self.nu).reshape(-1))
         nu = fe.tensor(self.nu)
         _, d = jvp(lambda n: fe.internal_forces(Ut, n), (nu,), (torch.ones_like(nu),))
         return _host(d.reshape(-1))
