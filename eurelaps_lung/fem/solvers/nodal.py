@@ -307,7 +307,11 @@ class NodalSolver(ForwardSolver):
                            fail_unsettled=0)
         self._deadline = np.inf
         self.trace = None                                        # list -> per-iteration Newton records
-        self.times = dict(assembly_s=0.0, linear_s=0.0, assemblies=0, linear_solves=0)
+        # assembly_s = core_s (the core's own assembly: torch / Warp compute + copy to the host) + csr_s
+        # (sparse tangent from the element blocks, numpy) + wall_field_s (smooth-field wall: grid test,
+        # tricubic field, its tangent) + barrier_s (without its csr) + the rest (body force, copies)
+        self.times = dict(assembly_s=0.0, core_s=0.0, csr_s=0.0, wall_field_s=0.0, barrier_s=0.0, linear_s=0.0,
+                          assemblies=0, linear_solves=0)
 
     def _log_setup(self, device, extra=""):
         log.info("%s: %d nodes, %d tets, %d dofs (P1), %d clamped faces, wall %s, device %s, linear solver %s%s",
@@ -341,9 +345,12 @@ class NodalSolver(ForwardSolver):
         """Free-dof tangent from the element blocks: Kb (n_tets, 4, 4, 3, 3) with
         Kb[t, a, b, i, j] = dR[node a, i] / dU[node b, j], and Fb (n_faces, 3, 3, 3, 3) the same
         for the face nodes (pressure + wall). Flattened arrays in this order are accepted too."""
+        t0 = time.time()
         vals = np.r_[np.asarray(Kb).ravel(), np.asarray(Fb).ravel()][self.keep]
-        return sp.csr_matrix((np.bincount(self.inv, weights=vals, minlength=self.nnz), self.indices, self.indptr),
-                             shape=(self.nfree, self.nfree))
+        A = sp.csr_matrix((np.bincount(self.inv, weights=vals, minlength=self.nnz), self.indices, self.indptr),
+                          shape=(self.nfree, self.nfree))
+        self.times["csr_s"] += time.time() - t0
+        return A
 
     # ---- what a core implements ----
     def _assemble(self, U, compute_K, pressure=True, wall=True):
@@ -466,21 +473,31 @@ class NodalSolver(ForwardSolver):
     def _assemble_at(self, U, compute_K):
         """_assemble, plus the body force and the wall as a smooth field (potential)."""
         t0 = time.time()
+        tm = self.times
         try:
-            if self.field is not None and not self.field.inside(
-                    self.surf_pts + U.reshape(-1, 3)[self.surf_node]).all():
-                return None, None                                # a trial step left the grid: rejected
+            if self.field is not None:
+                t1 = time.time()
+                inside = self.field.inside(self.surf_pts + U.reshape(-1, 3)[self.surf_node]).all()
+                tm["wall_field_s"] += time.time() - t1
+                if not inside:
+                    return None, None                            # a trial step left the grid: rejected
+            t1, c1 = time.time(), tm["csr_s"]
             R, A = self._assemble(U, compute_K, wall=self.field is None)
+            tm["core_s"] += time.time() - t1 - (tm["csr_s"] - c1)
+            t1, c1 = time.time(), tm["csr_s"]
             if self.barrier is not None and R is not None:
                 _, e, fb, Kb = self._barrier(U, compute_K)
                 if fb is None:
+                    tm["barrier_s"] += time.time() - t1
                     return None, None                            # J <= phi: rejected like an inverted tet
                 R = R.copy()
                 np.add.at(R.reshape(-1, 3), self.tets.ravel(), fb.reshape(-1, 3))
                 if A is not None and Kb is not None and np.any(Kb):
                     A = (A + self._csr(Kb, np.zeros((len(self.faces), 3, 3, 3, 3)))).tocsr()
+            tm["barrier_s"] += time.time() - t1 - (tm["csr_s"] - c1)
             if self.body != 0.0 and R is not None:
                 R = R - self.body * self.body_vec
+            t1 = time.time()
             if self.field is not None and R is not None:
                 f, H = self._field_wall(U, compute_K)
                 R = R.copy()
@@ -488,6 +505,7 @@ class NodalSolver(ForwardSolver):
                 if A is not None:
                     A = (A + sp.csr_matrix((H[self.field_free].ravel(), (self.field_rows, self.field_cols)),
                                            shape=A.shape)).tocsr()
+                tm["wall_field_s"] += time.time() - t1
             return R, A
         finally:
             self.times["assembly_s"] += time.time() - t0

@@ -704,6 +704,25 @@ Per patient, ASSD of the fit [mm], no barrier → barrier (the others within 0.1
 - **Lateral vs supine, turned inflated:** same collapse % (within 0.3 points), shapes close to the supine ones (ASSD vs the supine CT +0 to +2 mm, patient_2 +9 mm). With the previous model (turned while collapsing, body force) patient_2 failed at E 700 and 1200 (path at the minimum load step) and karl04 lateral moved 12 mm with E; the first runs of this table were made with it before 0.3.1.
 - The forward now logs the failed Newton runs by reason when a solve fails (they were not reported).
 
+### 7j. float32 assembly (`solver.dtype`, server GPU, 2026-12-09, `scripts/compare_precision.py --from-fit fitE_on003 --device cuda`)
+
+Goal: fits and leave-one-outs on a Mac (Apple GPU, mps, float32 only). Only the torch assembly is float32; Newton, wall field, barrier and the sparse solve stay float64. One forward from rest at the `fitE_on003` load, float64 (tol 1e-7) vs float32:
+
+| patient | newton_tol | max / mean surface diff mm | Jacobian rel diff | iterations (float64 ref) | solve s (ref) |
+|---|---|---|---|---|---|
+| karl04 | 1e-6 | 1.0e-5 / 2.0e-6 | 4.7e-7 | 89 (100) | 8.5 (10.6) |
+| karl04 | 1e-4 | 1.5e-3 / 9.7e-5 | 3.8e-4 | 105 | 10.8 |
+| patient_2 | 1e-6 | 4.6e-5 / 1.1e-5 | 3.0e-6 | 533 (524) | 62.0 (67.5) |
+| patient_2 | 1e-4 | 3.0e-3 / 5.7e-4 | 5.4e-4 | 249 | 28.7 |
+| karl08 | 1e-6 | 8.3e-6 / 1.9e-6 | 3.0e-7 | 31 (33) | 2.7 (3.5) |
+| karl08 | 1e-4 | 1.2e-2 / 4.6e-4 | 7.4e-4 | 26 | 2.5 |
+
+- **Accuracy is not the issue:** at tol 1e-6 the surface is within 5e-5 mm of float64 and the Jacobian within 3e-6; volume ratio equal to 6 digits. The float32 residual floors at |R|_1 0.05–0.7 (float64: < 1e-5), but Newton converges on the step criterion (|dU|_1/|U|_1 reaches ~1e-7 as in float64). Proposed: `newton_tol` 1e-6 with float32.
+- **No speed-up on the server GPU:** time per assembly about the same (karl04 74 vs 63 ms); `assembly_s` also counts the host numpy work (`_csr`, the smooth-field wall, the barrier, the copy to the host), which float32 does not touch.
+- Fewer iterations at tol 1e-4 on patient_2 (249 vs 524, fewer `fail_maxit` load steps): a looser tolerance, not the precision; the same would hold in float64 (not tested).
+- torch 2.6 `jacfwd(grad(W))` returns float64 from float32 (the forward mode over the backward of `J - 1.0`); `jacrev(grad)` / `hessian` keep float32: the float32 tangent uses `hessian`.
+- karl23: the float64 reference from rest failed (`fail_maxit` ×10 down to the minimum load step), not a float32 problem: the fit reached that load by warm starts.
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).

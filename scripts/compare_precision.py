@@ -59,6 +59,7 @@ def run(problem, opts, load, label, jacobian=False):
                newton_tol=opts["newton_tol"], converged=Us is not None, setup_s=round(setup_s, 2),
                solve_s=round(solve_s, 2), newton_calls=st["newton_calls"], newton_iters=st["newton_iters"],
                assembly_s=st["assembly_s"], assemblies=st["assemblies"], linear_s=st["linear_s"],
+               core_s=st["core_s"], csr_s=st["csr_s"], wall_field_s=st["wall_field_s"], barrier_s=st["barrier_s"],
                linear_solves=st["linear_solves"], fails={k: st[k] for k in FAILS if st[k]},
                last_res=[float("%.3g" % r["res"]) for r in it[-4:]],
                last_crit=[float("%.3g" % r["crit"]) for r in it[-4:]])
@@ -152,6 +153,16 @@ def main():
         print("  %s %s tol %.0e: last Newton |R|_1 %s, crit %s%s"
               % (r["label"], r["dtype"], r["newton_tol"], r["last_res"], r["last_crit"],
                  ", failures %s" % r["fails"] if r["fails"] else ""))
+    print("\nwhere the time goes (s; per assembly ms; core = torch compute + copy to the host, csr = sparse "
+          "tangent, wall = smooth-field wall, barrier = compression barrier, other = body force and copies):")
+    print("%-9s %-7s %7s %6s %7s %7s %7s %7s %7s %7s %8s"
+          % ("core", "dtype", "tol", "assem", "core", "csr", "wall", "barrier", "other", "linear", "ms/assem"))
+    for r in recs:
+        other = r["assembly_s"] - r["core_s"] - r["csr_s"] - r["wall_field_s"] - r["barrier_s"]
+        print("%-9s %-7s %7.0e %6d %7.2f %7.2f %7.2f %7.2f %7.2f %7.2f %8.1f"
+              % (r["label"], r["dtype"], r["newton_tol"], r["assemblies"], r["core_s"], r["csr_s"],
+                 r["wall_field_s"], r["barrier_s"], other, r["linear_s"],
+                 1000 * r["assembly_s"] / max(1, r["assemblies"])))
     out = cfg.run_dir / "compare_precision.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(recs, indent=1))
