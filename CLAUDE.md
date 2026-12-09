@@ -100,7 +100,7 @@ Steps (`eurelaps_lung/runner.py`, modules imported only when their step runs): `
 | `eurelaps_lung/check_inputs.py`, `raster.py` | input checks (need the collapsed lung) |
 | `eurelaps_lung/vtk_mesh.py` | `Surface` (numpy points + triangles or lines, point / cell / field data; `to_vtk` / `from_vtk`) and the VTK filters, readers, writers the steps use, set as the pyvista methods they replace (2026-11-18). No pyvista in the package except pyacvd in `surface_mesh.py` (Slicer has VTK, not pyvista) |
 | `eurelaps_lung/data_io.py` | surface I/O with the coordinate space (`read_surface` → `Surface`, `write_surface`), markups, images (itk imported only there) |
-| `eurelaps_lung/surface_mesh.py` | `geometry` step: ACVD remesh of the inflated and the collapsed lung, same settings; pyacvd gets a pyvista wrap of the surface |
+| `eurelaps_lung/surface_mesh.py` | `geometry` step: ACVD remesh of the inflated and the collapsed lung, same settings; pyacvd gets a pyvista wrap of the surface; retried with 2 % fewer clusters when not watertight or, the inflated lung, when a trial Netgen mesh changes its triangles (`netgen_problem`: a thin fold, results 7d) |
 | `eurelaps_lung/hilum.py` | hilum rings and spheres |
 | `eurelaps_lung/fem/setup.py` | `fem_setup`: clamp, wall (surface + smooth field), optional Ward regions, Netgen → `problem.npz`. FEM-library-free |
 | `eurelaps_lung/fem/problem.py` | `CollapseProblem` (arrays of `problem.npz`; old files load: `has_target`, `has_wall`, `has_wall_field`) |
