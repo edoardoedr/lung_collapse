@@ -75,6 +75,7 @@ class TorchFEM:
                  device="cpu", dtype=torch.float64):
         self.device, self.dtype = torch.device(device), dtype
         self.np_dtype = np.float64 if dtype == torch.float64 else np.float32
+        self._warned = set()
         t = functools.partial(torch.as_tensor, device=self.device)
         X = np.asarray(nodes, float)
         T = np.asarray(tets, np.int64)
@@ -93,6 +94,17 @@ class TorchFEM:
         self.W = get_material(material, material_params)
         self._P = vmap(grad(self.W), in_dims=(0, None))                  # dW/dF
         self._C = vmap(jacfwd(grad(self.W)), in_dims=(0, None))          # d2W/dF2
+
+    def _typed(self, t, what, F):
+        """t in the assembly's dtype: torch.func can return float64 from a float32 F (seen on the
+        server with jacfwd, 2026-12-09); reported once, then cast."""
+        if t.dtype != self.dtype:
+            if what not in self._warned:
+                self._warned.add(what)
+                log.warning("torch assembly: %s came out %s from F %s (assembly %s): cast", what, t.dtype,
+                            F.dtype, self.dtype)
+            t = t.to(self.dtype)
+        return t
 
     def tensor(self, a):
         if isinstance(a, torch.Tensor):
@@ -113,7 +125,7 @@ class TorchFEM:
         """f_int (N, 3) = sum_e V_e P_e grad N_a."""
         if F is None:
             F, _ = self.deformation_gradient(U)
-        P = self._P(F, self.tensor(nu))
+        P = self._typed(self._P(F, self.tensor(nu)), "stress P", F)
         return self._scatter(self.T, self.V[:, None, None] * torch.einsum("eij,eaj->eai", P, self.G))
 
     def pressure_forces(self, U, fq):
@@ -129,7 +141,7 @@ class TorchFEM:
     # ---- tangent blocks (solver use) ----
     def elastic_blocks(self, F, nu):
         """Kb (E, 4, 4, 3, 3): V sum_jl dP_ij/dF_kl gradN_a,j gradN_b,l."""
-        C = self._C(F, self.tensor(nu))
+        C = self._typed(self._C(F, self.tensor(nu)), "tangent dP/dF", F)
         return self.V[:, None, None, None, None] * torch.einsum("eijkl,eaj,ebl->eabik", C, self.G, self.G)
 
     def pressure_blocks(self, U, fq):
