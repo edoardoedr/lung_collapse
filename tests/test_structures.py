@@ -1,8 +1,8 @@
-"""Model "accurate": the airway and vessel trees inside the lung (config, fem/trees.py, the torch core's
-material per tetrahedron). The config part runs anywhere; the trees' grid needs VTK, the material groups
-torch (skipped without them).
+"""The structures inside the lung (tumour, airways, arteries, veins: config, fem/structures.py,
+fem/structure_grid.py, the torch core's material per tetrahedron, the tracker of a tree). The config part
+runs anywhere; the grid needs VTK, the material groups torch (skipped without them).
 
-    python tests/test_trees.py
+    python tests/test_structures.py
 """
 
 import importlib.util
@@ -11,7 +11,7 @@ import tempfile
 import numpy as np
 
 import stubs
-from eurelaps_lung.config import TREES, load_config
+from eurelaps_lung.config import STRUCTURES, load_config
 
 
 
@@ -25,62 +25,81 @@ REAL_VTK, TORCH = _real("vtkmodules"), _real("torch")
 
 BASE = {"patient": "p", "data_dir": ".", "output_dir": "out", "inputs": {"inflated": "lung.vtk"},
         "physics": {"E_Pa": 1000.0}}
-TREE_INPUTS = {"airways": "a.vtk", "arteries": "b.vtk", "veins": "c.vtk"}
-MATS = {"airways": {"E_Pa": 50000.0, "nu": 0.45}, "arteries": {"E_Pa": 10000.0, "nu": 0.4},
-        "veins": {"E_Pa": 8000.0, "nu": 0.4}}
+INPUTS = {"tumour": "t.vtk", "airways": "a.vtk", "arteries": "b.vtk", "veins": "c.vtk"}
+MATS = {"tumour": {"E_Pa": 5000.0, "nu": 0.45}, "airways": {"E_Pa": 50000.0, "nu": 0.45},
+        "arteries": {"E_Pa": 10000.0, "nu": 0.4}, "veins": {"E_Pa": 8000.0, "nu": 0.4}}
 
 
-def cfg(model=None, trees=None, mats=None, E=1000.0):
+def cfg(inputs=None, mats=None, E=1000.0, **top):
     raw = {k: (dict(v) if isinstance(v, dict) else v) for k, v in BASE.items()}
     raw["physics"] = {"E_Pa": E, "materials": dict(mats or {})}
-    if model:
-        raw["model"] = model
-    if trees:
-        raw["inputs"] = dict(raw["inputs"], trees=trees)
+    raw["inputs"] = dict(raw["inputs"], **(inputs or {}))
+    raw.update(top)
     return load_config(raw, base_dir=tempfile.gettempdir())
 
 
 def test_config():
-    """fast is the default and ignores the trees; accurate needs the trees and their materials, has its own
-    setup folder, and gives the core each tree's stiffness relative to the parenchyma."""
+    """Structures passive by default (model fast, the fast setup); a material of its own makes the model
+    accurate, with its own setup folder and each structure's stiffness relative to the parenchyma for the
+    core (labels = index in STRUCTURES + 1); a material without an input is unused."""
     fast = cfg()
-    assert fast.model == "fast" and fast.setup_dir.name == "setup" and fast.fem_setup.trees is None
-    fast_t = cfg(trees=TREE_INPUTS, mats=MATS)                 # trees given, model fast: not used
-    assert fast_t.setup_dir.name == "setup" and fast_t.fem_setup.trees is None
-    acc = cfg("accurate", TREE_INPUTS, MATS)
-    assert acc.setup_dir.name == "setup_accurate" and set(acc.fem_setup.trees) == set(TREES)
-    try:
-        o = acc.solver_options()
-    except ImportError:
-        o = None                                              # the torch core cannot be imported here
-    if o is not None:
-        tm = o["tree_materials"]
-        assert {k: (v["E_ratio"], v["nu"]) for k, v in tm.items()} == {1: (50.0, 0.45), 2: (10.0, 0.4), 3: (8.0, 0.4)}
-    for kw in (dict(model="accurate"),                                    # no trees
-               dict(model="accurate", trees=TREE_INPUTS),                 # no materials
-               dict(model="accurate", trees={"arteries": "b.vtk"}, mats={"arteries": {"E_Pa": 1e4}}),   # no nu
-               dict(model="exact")):
+    assert fast.model == "fast" and fast.setup_dir.name == "setup" and not fast.fem_setup.structures
+    passive = cfg(INPUTS)                                       # all given, all "parenchyma"
+    assert passive.model == "fast" and passive.setup_dir.name == "setup" and not passive.fem_setup.structures
+    assert set(passive.inside) == set(STRUCTURES) and passive.tumour.name == "t.vtk"
+    unused = cfg({"tumour": "t.vtk"}, {"arteries": MATS["arteries"]})   # arteries' material, no arteries
+    assert unused.model == "fast"
+    acc = cfg(INPUTS, MATS)
+    assert acc.model == "accurate" and acc.setup_dir.name == "setup_accurate" and set(acc.fem_setup.structures) == set(STRUCTURES)
+    mixed = cfg(INPUTS, {k: MATS[k] for k in ("arteries", "veins")})    # the tumour and airways passive
+    assert set(mixed.fem_setup.structures) == {"arteries", "veins"} and set(mixed.own_materials) == {"arteries", "veins"}
+    from eurelaps_lung.fem.structures import solver_materials
+    sm = solver_materials(acc)
+    assert {k: (v["E_ratio"], v["nu"]) for k, v in sm.items()} == {1: (5.0, 0.45), 2: (50.0, 0.45), 3: (10.0, 0.4), 4: (8.0, 0.4)}
+    for kw in (dict(inputs=INPUTS, mats={"arteries": {"E_Pa": 1e4}}),           # no nu
+               dict(inputs=INPUTS, mats={"veins": "steel"}),                    # neither parenchyma nor a dict
+               dict(inputs={"trees": {"airways": "a.vtk"}}),                    # the 0.5.0 draft keys
+               dict(model="accurate"),
+               dict(inputs={"bones": "x.vtk"})):
         try:
             cfg(**kw)
             raise AssertionError("accepted %s" % kw)
         except ValueError:
             pass
     try:
-        cfg("accurate", TREE_INPUTS, MATS, E={"fit": True, "init": 1000.0, "bounds": [100, 10000]}).solver_options()
-        raise AssertionError("accurate with E fitted accepted")
-    except (NotImplementedError, ImportError):
+        cfg(INPUTS, MATS, E={"fit": True, "init": 1000.0, "bounds": [100, 10000]})
+        raise AssertionError("own materials with E fitted accepted")
+    except NotImplementedError:
         pass
-    return "fast default (trees ignored); accurate: setup_accurate, ratios 50/10/8; missing trees, materials, nu refused"
+    return "passive = fast; own material = accurate, setup_accurate, ratios 5/50/10/8 on labels 1-4; bad keys refused"
 
 
-def test_tree_grid():
+def test_predict_overrides():
+    """predict: fast keeps the structures passive; accurate gives the placeholders (or the materials given,
+    "parenchyma" kept passive) to the structures given."""
+    from eurelaps_lung.predict import STRUCTURE_MATERIALS, structure_overrides
+    o = structure_overrides({"tumour": "/x/t.vtk", "veins": "/x/v.vtk"})
+    assert o == ["inputs.tumour=/x/t.vtk", "inputs.veins=/x/v.vtk"], o
+    o = structure_overrides({"tumour": "/x/t.vtk", "veins": "/x/v.vtk"}, "accurate", {"tumour": "parenchyma"})
+    assert 'physics.materials.tumour="parenchyma"' in o and any(x.startswith("physics.materials.veins=") and
+                                                               str(int(STRUCTURE_MATERIALS["veins"]["E_Pa"])) in x for x in o)
+    for args in (({}, "accurate"), ({"bones": "/x"},), ({"veins": "/x"}, "exact")):
+        try:
+            structure_overrides(*args)
+            raise AssertionError("accepted %s" % (args,))
+        except ValueError:
+            pass
+    return "fast passive, accurate placeholders, parenchyma kept passive, bad inputs refused"
+
+
+def test_structure_grid():
     """A straight tube of radius 5 mm in a ball: radius found, size limited along it, tets tagged by centroid."""
     if not REAL_VTK:
         return "skipped (no VTK)"
     from vtkmodules.vtkFiltersSources import vtkCylinderSource, vtkSphereSource
     from vtkmodules.vtkFiltersCore import vtkTriangleFilter
     from vtkmodules.util.numpy_support import vtk_to_numpy
-    from eurelaps_lung.fem.trees import TreeGrid
+    from eurelaps_lung.fem.structure_grid import StructureGrid
 
     def tri(src):
         t = vtkTriangleFilter()
@@ -97,12 +116,12 @@ def test_tree_grid():
     cyl.SetHeight(80.0)
     cyl.SetResolution(48)
     cyl.CappingOn()
-    g = TreeGrid(tri(sph), {"arteries": tri(cyl)}, voxel_mm=0.5)
+    g = StructureGrid(tri(sph), {"arteries": tri(cyl)}, voxel_mm=0.5)
     P, r = g.medial["arteries"]
     assert len(P) and abs(np.median(r) - 5.0) < 0.6, np.median(r)
     lh = g.local_h(1.5, 2.0, 8.0)
     assert len(lh) and np.allclose(lh[:, 3], 7.5, atol=0.9), np.unique(lh[:, 3].round(1))
-    assert list(g.labels_at(np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 39.0, 0.0], [0.0, 45.0, 0.0]]))) == [2, 0, 2, 0]
+    assert list(g.labels_at(np.array([[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 39.0, 0.0], [0.0, 45.0, 0.0]]))) == [3, 0, 3, 0]
     return "radius %.2f mm (true 5), h %.1f mm at %d points, labels by voxel" % (np.median(r), np.median(lh[:, 3]), len(lh))
 
 

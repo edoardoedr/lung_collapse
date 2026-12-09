@@ -242,13 +242,16 @@ def sphere(center, radius, n=200, seed=0):
 
 
 def test_materials():
-    """physics.materials: the parenchyma's keys, the tumour with the parenchyma's material by default; the
-    old physics.material and a tumour material of its own are refused."""
+    """physics.materials: the parenchyma's keys, every structure with the parenchyma's material by default;
+    a material of its own needs E_Pa and nu (0.5.0); the old physics.material and unknown structures refused."""
     cfg = config(['physics.materials={"parenchyma":{"name":"neo_hookean","nu":0.35}}'])
     if cfg is None:
         return "skipped"
     ph = cfg.physics
-    assert ph.material == "neo_hookean" and ph.nu.value == 0.35 and ph.materials == {"tumour": "parenchyma"}
+    from eurelaps_lung.config import STRUCTURES
+    assert ph.material == "neo_hookean" and ph.nu.value == 0.35 and ph.materials == {k: "parenchyma" for k in STRUCTURES}
+    own = config(['physics.materials={"tumour":{"E_Pa":5000,"nu":0.45}}']).physics.materials["tumour"]
+    assert own == {"name": "neo_hookean", "E_Pa": 5000.0, "nu": 0.45, "params": {}}
     for bad in ('physics.material={"nu":0.3}', 'physics.materials={"tumour":{"name":"neo_hookean","nu":0.45}}',
                 'physics.materials={"vessels":"parenchyma"}'):
         try:
@@ -256,7 +259,7 @@ def test_materials():
             raise AssertionError("accepted: " + bad)
         except ValueError:
             pass
-    return "parenchyma nu 0.35, tumour = parenchyma; old key, own tumour material, unknown structure refused"
+    return "parenchyma nu 0.35, structures = parenchyma; own material read; old key, no E_Pa, unknown structure refused"
 
 
 def test_tumour_in_run():

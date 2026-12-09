@@ -52,7 +52,8 @@ summary.json gets "prediction": how the run was driven (collapse % or p0), what 
 estimate for it (estimate()), to compare with what the run reached.
 
 The model geometry (geometry -> hilum -> fem_setup) is built first when output_dir/fem/setup/problem.npz
-is missing, or when `steps` asks for it; the `ct` step (density and emphysema volume, eurelaps_lung/ct.py)
+is missing, or when `steps` asks for it (model accurate: fem/setup_accurate/, only fem_setup when the fast
+model's geometry is there, and again when its structures, their files or fem_setup.structures change); the `ct` step (density and emphysema volume, eurelaps_lung/ct.py)
 runs first when inputs.ct is given and output_dir/ct/ct_values.json is missing. Output: output_dir/runs/<run>/ (surface.vtp, state.npz,
 summary.json) and, with frames > 0, the collapse sequence (runs/<run>/sequence/).
 """
@@ -192,35 +193,47 @@ def target_collapse_percent(cfg):
     return 100.0 * (1.0 - ratio)
 
 
-# model "accurate": the trees' materials when the caller gives none. PLACEHOLDERS (Domenico Riggio, 2026-12-08:
-# literature values to come): airways 50x, vessels 10x the calibrated parenchyma (E 1273 Pa of karl01), nu 0.45
-TREE_MATERIALS = {"airways": {"name": "neo_hookean", "E_Pa": 64000.0, "nu": 0.45},
-                  "arteries": {"name": "neo_hookean", "E_Pa": 13000.0, "nu": 0.45},
-                  "veins": {"name": "neo_hookean", "E_Pa": 13000.0, "nu": 0.45}}
+# model "accurate": the materials of the given structures when the caller gives none. PLACEHOLDERS (Domenico
+# Riggio, 2026-12-08/09: literature values to come): airways 50x, vessels 10x, tumour 5x the calibrated
+# parenchyma (E 1273 Pa of karl01), nu 0.45
+STRUCTURE_MATERIALS = {"tumour": {"name": "neo_hookean", "E_Pa": 6400.0, "nu": 0.45},
+                       "airways": {"name": "neo_hookean", "E_Pa": 64000.0, "nu": 0.45},
+                       "arteries": {"name": "neo_hookean", "E_Pa": 13000.0, "nu": 0.45},
+                       "veins": {"name": "neo_hookean", "E_Pa": 13000.0, "nu": 0.45}}
 
 
-def model_overrides(model=None, trees=None, tree_materials=None):
-    """Config overrides of the model (fast / accurate), its trees and their materials."""
-    if model is None and not trees:
-        return []
-    model = model or "accurate"
-    out = ["model=%s" % model]
-    if model == "accurate":
-        if not trees:
-            raise ValueError("model accurate needs the trees: {airways | arteries | veins: surface file}")
-        mats = dict(TREE_MATERIALS, **(tree_materials or {}))
-        for t, f in trees.items():
-            if t not in TREE_MATERIALS:
-                raise ValueError("unknown tree '%s' (airways, arteries, veins)" % t)
-            out += ["inputs.trees.%s=%s" % (t, Path(f).resolve()), "physics.materials.%s=%s" % (t, json.dumps(mats[t]))]
-        if not tree_materials:
-            log.warning("model accurate: the trees' materials are PLACEHOLDERS (predict.TREE_MATERIALS)")
+def structure_overrides(structures=None, model=None, materials=None):
+    """Config overrides of the structures {name: surface file} and their materials. model "fast" (default):
+    all passive (the parenchyma's material: tracked only, the validated model); "accurate": each with a
+    material of its own, materials[name] or STRUCTURE_MATERIALS (placeholders). materials[name] =
+    "parenchyma" keeps one passive in model accurate."""
+    from .config import MODELS, STRUCTURES
+    structures = {k: v for k, v in (structures or {}).items() if v}
+    if model is not None and model not in MODELS:
+        raise ValueError("model: %s" % " or ".join(MODELS))
+    bad = sorted(set(structures) - set(STRUCTURES)) + sorted(set(materials or {}) - set(STRUCTURES))
+    if bad:
+        raise ValueError("unknown structure(s) %s (%s)" % (", ".join(bad), ", ".join(STRUCTURES)))
+    if model == "accurate" and not structures:
+        raise ValueError("model accurate needs structures: {tumour | airways | arteries | veins: surface file}")
+    out, placeholders = [], []
+    for name, f in structures.items():
+        out.append("inputs.%s=%s" % (name, Path(f).resolve()))
+        if model == "accurate":
+            m = (materials or {}).get(name)
+            if m is None:
+                m = STRUCTURE_MATERIALS[name]
+                placeholders.append(name)
+            out.append("physics.materials.%s=%s" % (name, json.dumps(m)))
+    if placeholders:
+        log.warning("model accurate: the materials of %s are PLACEHOLDERS (predict.STRUCTURE_MATERIALS)",
+                    ", ".join(placeholders))
     return out
 
 
 def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name="predict", steps=None,
         overrides=(), base_dir=None, log_name="predict", p0=None, E=None, emphysema=None, ct_density=None,
-        ct_emphysema=None, barrier=None, tumour=None, model=None, trees=None, tree_materials=None):
+        ct_emphysema=None, barrier=None, tumour=None, structures=None, model=None, materials=None):
     """Prediction of one patient; returns the run's summary (dict).
 
     config: path of a JSON config, or a dict (e.g. default_config() filled in; relative data_dir /
@@ -228,11 +241,12 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     p0 [Pa]: how the collapse is driven; E [Pa]: E given instead of the config's (with p0 and no E:
     PRESSURE_E_PA). emphysema (True / False, the user's reading of the CT: required), ct_density,
     ct_emphysema (from inputs.ct when not given): the compression barrier, always on (barrier=False is
-    refused); see the module docstring. tumour: a surface file to track
-    through the collapse (inputs.tumour; fem/tumour.py). model: "fast" (the lung alone, default) or
-    "accurate": with trees = {"airways" | "arteries" | "veins": closed surface file} inside the lung, the mesh
-    refined around them, each with its material: tree_materials = {tree: {"E_Pa", "nu"[, "name"]}}, default
-    TREE_MATERIALS (placeholders until the literature values)."""
+    refused); see the module docstring. structures = {"tumour" | "airways" | "arteries" | "veins": closed
+    surface file} inside the lung (tumour= is the same as structures={"tumour": ...}), carried through the
+    collapse (fem/structures.py). model: "fast" (default): they are passive, the lung's mechanics as
+    validated; "accurate": each with a material of its own, the mesh refined around them:
+    materials = {structure: {"E_Pa", "nu"[, "name"]} or "parenchyma"}, default STRUCTURE_MATERIALS
+    (placeholders until the literature values)."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")
     if p0 is not None and collapse is not None:
@@ -245,8 +259,8 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     if target and collapse != "target":
         raise ValueError("collapse: a percentage, 'target' or None")
     coll = [] if target else collapse_overrides(collapse)
-    overrides = (list(overrides) + (["inputs.tumour=%s" % Path(tumour).resolve()] if tumour else [])
-                 + model_overrides(model, trees, tree_materials)
+    structures = dict(structures or {}, **({"tumour": tumour} if tumour else {}))
+    overrides = (list(overrides) + structure_overrides(structures, model, materials)
                  + pressure_overrides(p0, E) + E_overrides(E)
                  + ct_overrides(emphysema, ct_density, ct_emphysema, barrier))
     cfg = load_config(config, base + coll + overrides, base_dir=base_dir)
@@ -264,6 +278,15 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     if target and cfg.collapsed is None:
         raise ValueError("collapse 'target' needs inputs.collapsed (the collapsed lung)")
     have = (cfg.setup_dir / "problem.npz").is_file()
+    if not steps and have:
+        from .fem.structures import setup_mismatch
+        why = setup_mismatch(cfg)                               # a mesh made for other structures
+        if why:
+            log.info("the setup %s was made for other structures (%s): rebuilt", cfg.setup_dir, why)
+            steps = ["fem_setup"]
+    if not steps and not have and cfg.model == "accurate" and (cfg.output_dir / "fem" / "setup" / "problem.npz").is_file() \
+            and cfg.fem_setup.reference.is_file() and cfg.fem_setup.anchor.is_file():
+        steps = ["fem_setup"]                                   # the fast model's geometry and hilum are there
     steps = list(steps) if steps else ([] if have else [s for s in GEOMETRY_STEPS if s != "ct"])
     if cfg.ct is not None and "ct" not in steps and not (cfg.output_dir / "ct" / "ct_values.json").is_file():
         steps = ["ct"] + steps                                  # density and emphysema volume from the CT
@@ -352,11 +375,12 @@ def main(argv=None):
     ap.add_argument("--frames", type=int, help="collapse sequence frames (0 = none; default: the config's)")
     ap.add_argument("--steps", nargs="+", choices=GEOMETRY_STEPS,
                     help="rebuild these geometry steps first (default: only when problem.npz is missing)")
-    ap.add_argument("--tumour", metavar="FILE", help="tumour surface to track (inputs.tumour; LPS/RAS tag as the lung)")
-    ap.add_argument("--model", choices=("fast", "accurate"), help="fast: the lung alone (default); accurate: with "
-                    "--trees, the mesh refined around them, each with its material")
-    ap.add_argument("--trees", nargs="+", metavar="TREE=FILE", default=[],
-                    help="airways=FILE arteries=FILE veins=FILE: closed surfaces (model accurate)")
+    for name in ("tumour", "airways", "arteries", "veins"):
+        ap.add_argument("--" + name, metavar="FILE", help="%s surface inside the lung, carried through the collapse "
+                        "(inputs.%s; LPS/RAS tag as the lung)" % (name, name))
+    ap.add_argument("--model", choices=("fast", "accurate"), help="fast (default): the structures passive, the "
+                    "validated model; accurate: each with a material of its own (placeholders), the mesh refined "
+                    "around them")
     ap.add_argument("--set", nargs="+", metavar="KEY=VALUE", default=[], help="override config keys")
     args = ap.parse_args(argv)
     if args.estimate:
@@ -378,10 +402,10 @@ def main(argv=None):
     try:
         run(args.config, collapse=collapse, params=args.params, from_fit=args.from_fit, frames=args.frames,
             run_name=args.run, steps=args.steps,
-            overrides=args.set + (["inputs.tumour=%s" % Path(args.tumour).resolve()] if args.tumour else []), p0=args.p0, E=args.E,
+            overrides=args.set, p0=args.p0, E=args.E,
             emphysema=None if args.emphysema is None else args.emphysema == "yes", ct_density=args.ct_density,
             ct_emphysema=args.ct_emphysema, model=args.model,
-            trees=dict(t.split("=", 1) for t in args.trees) or None)
+            structures={k: getattr(args, k) for k in ("tumour", "airways", "arteries", "veins") if getattr(args, k)})
     except ValueError as e:
         sys.exit(str(e))
 

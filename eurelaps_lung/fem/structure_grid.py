@@ -1,16 +1,19 @@
-"""Airway and vessel trees inside the lung (model "accurate"): where the mesh is refined and which
-tetrahedra take the trees' materials.
+"""The structures with a material of their own (model "accurate"; fem/structures.py): where the mesh is
+refined and which tetrahedra take their materials.
 
-The trees are closed surfaces exported from their segments (inputs.trees: airways, arteries, veins),
-in the inflated lung, LPS. Only the part inside the lung counts. Everything is done on one voxel grid
-over the lung (fem_setup.trees.voxel_mm):
+The structures are closed surfaces exported from their segments (inputs.<structure>: the tumour, airways,
+arteries, veins), in the inflated lung, LPS. Only the part inside the lung counts. Everything is done on
+one voxel grid over the lung (fem_setup.structures.voxel_mm):
 
-  1. each tree and the lung are rasterised (vtkPolyDataToImageStencil: no itk, Slicer has VTK)
-  2. local radius of a tree = its distance transform; the medial voxels (local maxima of it) give
+  1. each structure and the lung are rasterised (vtkPolyDataToImageStencil: no itk, Slicer has VTK)
+  2. local radius of a structure = its distance transform; the medial voxels (local maxima of it) give
      points with a radius, where the element size is limited to clip(size_factor x radius, min_mm,
-     max_mm) (Netgen MeshingParameters.RestrictH, volume_mesh.tet_mesh(local_h=...))
-  3. after meshing, a tetrahedron belongs to a tree when its centroid lies in the tree's voxels;
-     where trees overlap, the order of TREES decides (airways, then arteries, then veins)
+     max_mm) (Netgen CalcLocalH + RestrictLocalH, volume_mesh.tet_mesh(local_h=...)). That is for the
+     trees (tubes); a compact structure (config.COMPACT: the tumour, a ball) gets in all its voxels
+     clip(R / compact_elements, min_mm, max_mm), R the radius of the ball of its volume
+  3. after meshing, a tetrahedron belongs to a structure when its centroid lies in the structure's voxels;
+     its label is the structure's index in config.STRUCTURES + 1 (0 = parenchyma); where structures
+     overlap, the order of STRUCTURES decides (the tumour, then airways, arteries, veins)
 
 numpy + scipy + VTK only.
 """
@@ -20,7 +23,7 @@ import time
 
 import numpy as np
 
-from ..config import TREES                    # labels 1, 2, 3 in problem.npz tet_label (0 = parenchyma)
+from ..config import COMPACT, STRUCTURES      # label k = STRUCTURES[k - 1] in problem.npz tet_label
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +62,17 @@ def rasterize(P, tris, origin, spacing, shape):
     return vtk_to_numpy(conv.GetOutput().GetPointData().GetScalars()).reshape(shape).astype(bool)
 
 
-class TreeGrid:
-    """The trees on a voxel grid over the lung: label per voxel (0 = parenchyma or outside, k = TREES[k-1]),
-    and the medial points with their radius."""
+def label_of(name):
+    """The tetrahedron label of a structure (problem.npz tet_label)."""
+    return STRUCTURES.index(name) + 1
 
-    def __init__(self, lung, trees, voxel_mm=0.75, min_radius_mm=0.75):
-        """lung: (points, outward triangles) of the inflated lung; trees: {name: (points, triangles)}."""
+
+class StructureGrid:
+    """The structures on a voxel grid over the lung: label per voxel (0 = parenchyma or outside,
+    label_of(structure)), and the medial points with their radius."""
+
+    def __init__(self, lung, structures, voxel_mm=0.75, min_radius_mm=0.75):
+        """lung: (points, outward triangles) of the inflated lung; structures: {name: (points, triangles)}."""
         from scipy import ndimage
         t0 = time.time()
         X, _ = lung
@@ -76,17 +84,21 @@ class TreeGrid:
         inside = rasterize(*lung, self.origin, self.spacing, self.shape)
         self.label = np.zeros(self.shape, np.int8)
         self.medial = {}                                                   # name -> (points (M, 3), radius (M,))
+        self.voxels = {}                                                   # compact name -> its voxel centres
         self.volume_mL = {}
-        for k, name in enumerate(TREES, start=1):
-            if name not in trees:
+        for k, name in enumerate(STRUCTURES, start=1):
+            if name not in structures:
                 continue
-            m = rasterize(*trees[name], self.origin, self.spacing, self.shape) & inside
+            m = rasterize(*structures[name], self.origin, self.spacing, self.shape) & inside
             self.label[m & (self.label == 0)] = k
             self.volume_mL[name] = float(m.sum()) * voxel_mm ** 3 / 1000.0
             if not m.any():
-                log.warning("trees: %s has no voxel inside the lung", name)
+                log.warning("%s: no voxel inside the lung", name)
                 self.medial[name] = (np.zeros((0, 3)), np.zeros(0))
                 continue
+            if name in COMPACT:
+                iz, iy, ix = np.nonzero(m)
+                self.voxels[name] = self.origin + np.c_[ix, iy, iz] * voxel_mm
             sl = ndimage.find_objects(m.astype(np.int8))[0]
             sl = tuple(slice(max(s.start - 2, 0), s.stop + 2) for s in sl)
             sub = m[sl]
@@ -96,19 +108,25 @@ class TreeGrid:
             off = np.array([s.start for s in sl])
             idx = np.c_[ix + off[2], iy + off[1], iz + off[0]]
             self.medial[name] = (self.origin + idx * voxel_mm, d[ridge])
-        log.info("trees on a %s grid of %.2f mm: %s inside the lung; %.1f s", "x".join(map(str, self.shape[::-1])),
+        log.info("structures on a %s grid of %.2f mm: %s inside the lung; %.1f s", "x".join(map(str, self.shape[::-1])),
                  voxel_mm, ", ".join("%s %.1f mL (%d medial points, radius median %.1f, max %.1f mm)"
                                      % (n, self.volume_mL[n], len(self.medial[n][1]),
                                         np.median(self.medial[n][1]) if len(self.medial[n][1]) else 0,
                                         self.medial[n][1].max() if len(self.medial[n][1]) else 0)
                                      for n in self.medial), time.time() - t0)
 
-    def local_h(self, size_factor=1.5, min_mm=2.0, max_mm=8.0):
-        """(M, 4) [x, y, z, h]: element size limits along the trees, thinned to one point per cell of
+    def local_h(self, size_factor=1.5, min_mm=2.0, max_mm=8.0, compact_elements=3.0):
+        """(M, 4) [x, y, z, h]: element size limits along the structures, thinned to one point per cell of
         min_mm (the smallest size of each cell kept)."""
         rows = []
         for name, (P, r) in self.medial.items():
-            if len(P):
+            if name in self.voxels:                                        # a ball: ~compact_elements per radius
+                R = (3.0 * self.volume_mL[name] * 1000.0 / (4.0 * np.pi)) ** (1.0 / 3.0)
+                h = float(np.clip(R / compact_elements, min_mm, max_mm))
+                V = self.voxels[name]
+                rows.append(np.c_[V, np.full(len(V), h)])
+                log.info("%s: ball of radius %.1f mm, element size %.1f mm in it", name, R, h)
+            elif len(P):
                 rows.append(np.c_[P, np.clip(size_factor * r, min_mm, max_mm)])
         if not rows:
             return np.zeros((0, 4))
@@ -120,7 +138,7 @@ class TreeGrid:
         return a[order[first]]
 
     def labels_at(self, points):
-        """Label (0, 1..len(TREES)) of the voxel of each point (0 outside the grid)."""
+        """Label (0 or label_of(structure)) of the voxel of each point (0 outside the grid)."""
         idx = np.rint((np.asarray(points, float) - self.origin) / self.spacing).astype(np.int64)
         ok = np.all((idx >= 0) & (idx < np.array(self.shape[::-1])), axis=1)
         out = np.zeros(len(idx), np.int8)
@@ -128,5 +146,5 @@ class TreeGrid:
         return out
 
     def tet_labels(self, nodes, tets):
-        """Tree of each tetrahedron: the label at its centroid."""
+        """Structure label of each tetrahedron: the label at its centroid."""
         return self.labels_at(np.asarray(nodes)[np.asarray(tets)].mean(axis=1))

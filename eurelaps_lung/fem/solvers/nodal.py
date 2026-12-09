@@ -250,11 +250,11 @@ class NodalSolver(ForwardSolver):
             if not (0.0 < self.barrier[0] < 1.0 and self.barrier[1] > 0.0 and 0.0 < self.barrier[2] < 1.0 - self.barrier[0]):
                 raise ValueError("%s solver: barrier needs 0 < phi < 1, stiffness > 0, 0 < onset < 1 - phi" % self.name)
         self.ndof = 3 * self.nn
-        # the barrier acts on the parenchyma only: with trees of their own material (model accurate) not on them
+        # the barrier acts on the parenchyma only: not on the structures with a material of their own (model accurate)
         self.barrier_tets = None
-        if o.get("tree_materials") and len(problem.tet_label) == len(T):
+        if o.get("structure_materials") and len(problem.tet_label) == len(T):
             self.barrier_tets = np.flatnonzero(~np.isin(np.asarray(problem.tet_label),
-                                                        [int(k) for k in o["tree_materials"]]))
+                                                        [int(k) for k in o["structure_materials"]]))
 
         # boundary faces = surface triangles, 1:1, oriented outward
         faces = np.asarray(problem.faces, np.int64).copy()

@@ -56,7 +56,7 @@ def boundary_faces(tets):
 def tet_mesh(P, tris, workdir, maxh, timeout_s, optsteps3d=10, local_h=None, grading=0.3):
     """(nodes, tets, surface_nodes): surface point i is volume node surface_nodes[i]. maxh [mm]:
     Netgen maximum element size inside; optsteps3d: Netgen 3D optimisation steps; local_h: (M, 4)
-    [x, y, z, h], the element size limited to h around each point (trees.TreeGrid.local_h), growing
+    [x, y, z, h], the element size limited to h around each point (structure_grid.StructureGrid.local_h), growing
     away from them at Netgen's grading (0.3 = its default)."""
     workdir.mkdir(parents=True, exist_ok=True)
     name = "Netgen"

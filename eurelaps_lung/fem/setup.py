@@ -41,17 +41,6 @@ def closed_surface(path):
     return P, tris
 
 
-def tree_surface(path):
-    """(points, triangles) of a tree (LPS). Rasterised, so a few open or non-manifold edges (segment exports of
-    thin branches) are only reported."""
-    s = read_surface(path, space="LPS")
-    P, tris = np.asarray(s.points, float), faces_of(s)
-    bad = face_adjacency(tris)[1]
-    if bad:
-        log.warning("%s: %d open or non-manifold edges (rasterised anyway)", path.name, bad)
-    return P, tris
-
-
 def wall_field_arrays(cfg, wall_pts, wall_tris, X_ref, target_pts):
     """The wall as a smooth field (wall_field.py): (the CollapseProblem arrays wall_grid, wall_origin,
     wall_spacing, wall_smoothing_mm, wall_field_allow; smoothed distance of the reference points).
@@ -157,28 +146,13 @@ def run(cfg):
         log.info("pressure regions on the closest-point displacement (|u| mean %.1f mm, u.n mean %.1f mm, "
                  "negative = inward): K = %s", np.linalg.norm(u, axis=1).mean(), un.mean(), ", ".join(map(str, levels)))
 
-    # 5. volume mesh; model accurate: refined around the trees, each tetrahedron with its tree (trees.py)
-    grid, local_h, tet_label, tree_info = None, None, np.zeros(0, dtype=np.int8), None
-    if cfg.trees:
-        from .trees import TreeGrid
-        surfaces = {name: tree_surface(path) for name, path in cfg.trees.items()}
-        grid = TreeGrid((X_ref, tris), surfaces, cfg.trees_voxel_mm, cfg.trees_min_radius_mm)
-        local_h = grid.local_h(cfg.trees_size_factor, cfg.trees_min_mm, cfg.trees_max_mm)
-        log.info("trees: element size %.1f-%.1f mm near them (%.1f x radius) at %d points, grading %.2f",
-                 cfg.trees_min_mm, cfg.trees_max_mm, cfg.trees_size_factor, len(local_h), cfg.trees_grading)
+    # 5. volume mesh; structures with a material of their own (model accurate): refined around them, each
+    # tetrahedron with its structure (structures.py)
+    from . import structures
+    grid, local_h = structures.mesh(cfg, (X_ref, tris))
     nodes, tets, surface_nodes = tet_mesh(X_ref, tris, out / "netgen", cfg.mesh_size_mm, cfg.mesh_timeout_s,
-                                          cfg.mesh_optsteps3d, local_h, cfg.trees_grading)
-    if grid is not None:
-        from ..config import TREES
-        tet_label = grid.tet_labels(nodes, tets)
-        a, b, c, d = (nodes[tets[:, k]] for k in range(4))
-        vol = np.abs(np.einsum("ij,ij->i", b - a, np.cross(c - a, d - a))) / 6.0
-        tree_info = {name: dict(source=str(cfg.trees[name]), tets=int((tet_label == k).sum()),
-                                volume_mL=float(vol[tet_label == k].sum() / 1000.0),
-                                voxel_volume_mL=grid.volume_mL.get(name))
-                     for k, name in enumerate(TREES, start=1) if name in cfg.trees}
-        log.info("trees in the mesh: %s", ", ".join("%s %d tets (%.1f mL; voxels %.1f mL)" % (
-            n, v["tets"], v["volume_mL"], v["voxel_volume_mL"]) for n, v in tree_info.items()))
+                                          cfg.mesh_optsteps3d, local_h, cfg.structures_grading)
+    tet_label, structure_info, structure_mesh = structures.tag(grid, cfg, nodes, tets)
 
     # 6. outputs
     problem = CollapseProblem(nodes=nodes, tets=tets, surface_nodes=surface_nodes, tris=tris,
@@ -203,7 +177,7 @@ def run(cfg):
         write_surface(polydata(T_pts, T_tris), out / "target.vtp", "LPS")
     clamped_nodes = np.isin(np.arange(len(nodes)), surface_nodes[cpts]).astype(np.uint8)
     vm.write_grid(vm.tet_grid(nodes, tets, {"Clamped": clamped_nodes}, {"SPACE": np.array(["LPS"])},
-                              **({"cell_data": {"Tree": tet_label}} if len(tet_label) else {})), out / "volume.vtu")
+                              **({"cell_data": {"Structure": tet_label}} if len(tet_label) else {})), out / "volume.vtu")
 
     (out / "setup_summary.json").write_text(json.dumps(dict(
         reference=str(cfg.reference), target=str(cfg.target) if has_target else None, anchor=str(cfg.anchor),
@@ -216,9 +190,6 @@ def run(cfg):
         regions=levels.tolist(), wall=str(cfg.wall) if cfg.wall is not None else None, wall_tol_mm=cfg.wall_tol_mm,
         wall_grid_mm=cfg.wall_grid_mm if wfield else None, wall_smoothing_mm=cfg.wall_smoothing_mm if wfield else None,
         volume_nodes=int(len(nodes)), tets=int(len(tets)), mesher="netgen", mesh_size_mm=cfg.mesh_size_mm,
-        mesh_optsteps3d=cfg.mesh_optsteps3d, trees=tree_info,
-        trees_mesh=dict(voxel_mm=cfg.trees_voxel_mm, size_factor=cfg.trees_size_factor, min_mm=cfg.trees_min_mm,
-                        max_mm=cfg.trees_max_mm, min_radius_mm=cfg.trees_min_radius_mm, grading=cfg.trees_grading,
-                        local_h_points=int(len(local_h))) if tree_info else None), indent=2))
+        mesh_optsteps3d=cfg.mesh_optsteps3d, structures=structure_info, structures_mesh=structure_mesh), indent=2))
     log.info("wrote %s/ (problem.npz, reference.vtp, volume.vtu%s)", out, ", target.vtp" if has_target else "")
     return out

@@ -13,6 +13,13 @@ lung surface, the closest lung surface point (where to look for it), the distanc
 the lung surface and the tumour volume (and its change from the inflated one). Over a sequence, the
 distance travelled by the centroid (path_mm: the length of its path, frame by frame; displacement_mm is
 the straight line from the start). numpy / scipy only.
+
+The same tracker carries the other structures (fem/structures.py): a compact one (config.COMPACT: the
+tumour) as above; a tree (airways, arteries, veins: long, branching, its centroid may lie outside the lung)
+with compact=False: its surface only, per state the displacement of its points (mean, 95th percentile,
+max); no centroid, depth, path or volume. A tree is cut to the lung: its triangles with a point
+farther than TREE_CLIP_MM outside the inflated lung are dropped (the model knows only the lung: a branch
+in the mediastinum would be carried by the nearest tetrahedron's field, extrapolated far).
 """
 
 import logging
@@ -20,6 +27,8 @@ import logging
 import numpy as np
 
 log = logging.getLogger(__name__)
+
+TREE_CLIP_MM = 5.0                    # a tree's points farther outside the inflated lung are cut away
 
 TRACK_COLUMNS = ("frame", "load_percent", "volume_percent", "collapse_percent",
                  "centroid_L", "centroid_P", "centroid_S", "disp_L", "disp_P", "disp_S", "disp_mm",
@@ -98,9 +107,10 @@ def inside_closed_surface(X, P, tris):
 class TumourTracker:
     """The tumour tied to the inflated lung mesh of `problem` (a CollapseProblem)."""
 
-    def __init__(self, problem, points, tris, name="tumour", candidates=24):
+    def __init__(self, problem, points, tris, name="tumour", candidates=24, compact=True):
         from scipy.spatial import cKDTree
         self.name = name
+        self.compact = compact
         self.problem = problem
         self.X = np.asarray(points, float)
         self.tris = np.asarray(tris, np.int64)
@@ -111,17 +121,22 @@ class TumourTracker:
         self._inv = np.linalg.inv(np.transpose(self._T[:, 1:] - self._T[:, :1], (0, 2, 1)))   # x -> (l1, l2, l3)
         self._tree = cKDTree(self._T.mean(1))
         self._k = min(candidates, len(tets))
+        lung_P, lung_T = problem.reference, problem.tris
+        self.cut_triangles = 0
+        if not compact:
+            self._clip(lung_P, lung_T)
         self.volume_mm3, c = closed_volume_centroid(self.X, self.tris)
         self.c_ref = np.asarray(c, float)
-        lung_P, lung_T = problem.reference, problem.tris
-        inside_c = inside_closed_surface(self.c_ref[None], lung_P, lung_T)[0]
-        ins = inside_closed_surface(self.X, lung_P, lung_T)
-        if not inside_c:
-            raise ValueError("%s: its centroid (%s mm, LPS) is outside the inflated lung: the tumour must be "
+        ins = inside_closed_surface(self.X, lung_P, lung_T) if compact else self._inside
+        if not ins.any():
+            raise ValueError("%s: no point inside the inflated lung (check the segmentation and the lung side)" % name)
+        if compact and not inside_closed_surface(self.c_ref[None], lung_P, lung_T)[0]:
+            raise ValueError("%s: its centroid (%s mm, LPS) is outside the inflated lung: the %s must be "
                              "inside the parenchyma (check the segmentation and the lung side)"
-                             % (name, np.round(self.c_ref, 1).tolist()))
+                             % (name, np.round(self.c_ref, 1).tolist(), name))
         self.tet, self.bary, self.outside = self._locate(self.X)
-        (self.c_tet,), (self.c_bary,), _ = self._locate(self.c_ref[None])
+        if compact:
+            (self.c_tet,), (self.c_bary,), _ = self._locate(self.c_ref[None])
         n_out = int((~ins).sum())
         self.points_outside_lung = n_out
         self.max_outside_mm = 0.0
@@ -130,9 +145,38 @@ class TumourTracker:
             self.max_outside_mm = float(d.max())
             log.warning("%s: %d of %d surface points are outside the inflated lung (up to %.1f mm): they move "
                         "with the nearest tetrahedron", name, n_out, len(self.X), self.max_outside_mm)
+        if not compact:
+            log.info("%s: %d points", name, len(self.X))
+            return
         d_c, _, _ = closest_point_on_triangles(self.c_ref[None], lung_P, lung_T)
         log.info("%s: %d points, %.1f mL, centroid %s mm (LPS), %.1f mm below the pleura, in tetrahedron %d",
                  name, len(self.X), self.volume_mm3 / 1000, np.round(self.c_ref, 1).tolist(), d_c[0], self.c_tet)
+
+    def _clip(self, lung_P, lung_T):
+        """A tree cut to the lung: the triangles with a point farther than TREE_CLIP_MM outside are dropped,
+        the unused points too. Inside = in a tetrahedron (the winding number only for the others: fast)."""
+        _, _, out = self._locate(self.X)
+        ins = ~out
+        if out.any():
+            ins[out] = inside_closed_surface(self.X[out], lung_P, lung_T)
+        far = np.zeros(len(self.X), bool)
+        o = np.flatnonzero(~ins)
+        if len(o):
+            d, _, _ = closest_point_on_triangles(self.X[o], lung_P, lung_T)
+            far[o] = d > TREE_CLIP_MM
+        keep = ~far[self.tris].any(1)
+        self.cut_triangles = int((~keep).sum())
+        if self.cut_triangles:
+            used = np.unique(self.tris[keep])
+            new = np.full(len(self.X), -1, np.int64)
+            new[used] = np.arange(len(used))
+            log.info("%s: %d of %d triangles cut away (points more than %.0f mm outside the lung)", self.name,
+                     self.cut_triangles, len(self.tris), TREE_CLIP_MM)
+            self.X, self.tris, ins = self.X[used], new[self.tris[keep]], ins[used]
+            if not len(self.tris):
+                raise ValueError("%s: nothing inside the inflated lung (check the segmentation and the lung side)"
+                                 % self.name)
+        self._inside = ins
 
     def _locate(self, X):
         """(tet, barycentric (n, 4), outside flag) of each point: the containing tetrahedron, else the
@@ -160,6 +204,10 @@ class TumourTracker:
         if Us is None:
             Us = U[self.problem.surface_nodes]
         pts = self.displaced(U, self.tet, self.bary)
+        if not self.compact:                    # a tree: its points' displacement (cut to the lung: no volume)
+            d = np.linalg.norm(pts - self.X, axis=1)
+            return pts, dict(displacement_mean_mm=float(d.mean()), displacement_p95_mm=float(np.percentile(d, 95)),
+                             displacement_max_mm=float(d.max()))
         c = self.displaced(U, np.array([self.c_tet]), self.c_bary[None])[0]
         lung = self.problem.reference + Us
         d_c, q_c, _ = closest_point_on_triangles(c[None], lung, self.problem.tris)
@@ -172,9 +220,13 @@ class TumourTracker:
             volume_change_percent=100.0 * (V / self.volume_mm3 - 1.0), shape_centroid_mm=np.asarray(c_shape).tolist())
 
     def reference_info(self):
-        return dict(points=int(len(self.X)), volume_mL=self.volume_mm3 / 1000, centroid_mm=self.c_ref.tolist(),
-                    points_outside_lung=self.points_outside_lung, max_outside_mm=self.max_outside_mm,
-                    centroid_tet=int(self.c_tet), space="LPS")
+        out = dict(points=int(len(self.X)), points_outside_lung=self.points_outside_lung,
+                   max_outside_mm=self.max_outside_mm, space="LPS")
+        if self.compact:
+            out.update(volume_mL=self.volume_mm3 / 1000, centroid_mm=self.c_ref.tolist(), centroid_tet=int(self.c_tet))
+        else:
+            out.update(cut_triangles=self.cut_triangles, cut_beyond_mm=TREE_CLIP_MM)
+        return out
 
 
 def nodal_displacement(problem, solver_state):
@@ -185,11 +237,11 @@ def nodal_displacement(problem, solver_state):
     return U.reshape(-1, 3) if U.size == 3 * len(problem.nodes) else None
 
 
-def load(path, problem, name="tumour"):
+def load(path, problem, name="tumour", compact=True):
     """The tracker of the surface file `path` (read in LPS like the lung) on the mesh of `problem`."""
     from ..data_io import read_surface
     s = read_surface(path, "LPS")
-    return TumourTracker(problem, s.points, s.tris, name)
+    return TumourTracker(problem, s.points, s.tris, name, compact=compact)
 
 
 def surface(tracker, pts, data=None):
@@ -218,8 +270,13 @@ def write_state(trk, problem, state, out, core=""):
         log.warning("%s: the %s core keeps no nodal displacement: not tracked", trk.name, core)
         return None
     pts, info = trk.measure(U, state["Us"])
-    _, ref = trk.measure(np.zeros_like(problem.nodes), np.zeros_like(state["Us"]))
     write_surface(surface(trk, trk.X), out / ("%s_reference.vtp" % trk.name), "LPS")
+    if not trk.compact:
+        write_surface(surface(trk, pts), out / ("%s.vtp" % trk.name), "LPS")
+        log.info("%s: points moved %.1f mm on average (95 %% within %.1f, max %.1f)", trk.name,
+                 info["displacement_mean_mm"], info["displacement_p95_mm"], info["displacement_max_mm"])
+        return dict(trk.reference_info(), collapsed=info)
+    _, ref = trk.measure(np.zeros_like(problem.nodes), np.zeros_like(state["Us"]))
     write_surface(surface(trk, pts, dict(Centroid_LPS=info["centroid_mm"])), out / ("%s.vtp" % trk.name), "LPS")
     log.info("%s: centroid moved %.1f mm %s (LPS), %.1f mm below the pleura (inflated %.1f), edge %.1f mm from it, "
              "volume %+.1f %%; closest pleura point %s", trk.name, info["displacement_norm_mm"],
@@ -250,6 +307,10 @@ def write_frames(trk, problem, out, lams, seq, U_final):
                 return None
             U = U_final * lam
         pts, m = trk.measure(U, Us)
+        if not trk.compact:                                     # a tree: its surface per frame only
+            write_surface(surface(trk, pts, dict(LoadFraction=lam)), out / ("%s_%03d.vtp" % (trk.name, i)), "LPS")
+            rows.append(i)
+            continue
         vol = 100.0 * signed_volume(X_ref + Us, tris) / V0
         write_surface(surface(trk, pts, dict(LoadFraction=lam, Centroid_LPS=m["centroid_mm"])),
                       out / ("%s_%03d.vtp" % (trk.name, i)), "LPS")
@@ -259,6 +320,9 @@ def write_frames(trk, problem, out, lams, seq, U_final):
         rows.append([i, 100.0 * lam, vol, 100.0 - vol, *m["centroid_mm"], *m["displacement_mm"],
                      m["displacement_norm_mm"], m["depth_mm"], m["edge_to_pleura_mm"], *m["closest_pleura_mm"],
                      travelled, m["volume_mL"], m["volume_change_percent"]])
+    if not trk.compact:
+        log.info("%s: %d frames", trk.name, len(rows))
+        return dict(frames=len(rows))
     write_surface(polyline(np.asarray(path)), out / ("%s_path.vtp" % trk.name), "LPS")
     with open(out / ("%s_track.csv" % trk.name), "w") as f:
         f.write(",".join(TRACK_COLUMNS) + "\n")

@@ -9,8 +9,8 @@ Warp core); options documented there, plus
                    is refused here; TorchFEM below runs on mps for residual-only uses
   material         name in materials.MATERIALS (default "neo_hookean" = GetFEM / Warp)
   material_params  dict of the material's fixed parameters (e.g. {"c01_fraction": 0.3})
-  tree_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
-                   problem.tet_label (model accurate: the trees) take that material, E_ratio times
+  structure_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
+                   problem.tet_label (structures with a material of their own, fem/structures.py) take that material, E_ratio times
                    stiffer than the parenchyma (E = 1) and with a fixed nu; the others are parenchyma
 
 TorchFEM is the assembly alone, on any device and dtype and differentiable with respect to U:
@@ -135,7 +135,7 @@ class TorchFEM:
 
 class TorchSolver(NodalSolver):
     name = "torch"
-    extra_defaults = {"device": None, "material": "neo_hookean", "material_params": {}, "tree_materials": {}}
+    extra_defaults = {"device": None, "material": "neo_hookean", "material_params": {}, "structure_materials": {}}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
@@ -145,12 +145,12 @@ class TorchSolver(NodalSolver):
             raise ValueError("torch solver: device must be cpu or cuda, not '%s' (the solve needs float64 "
                              "and a sparse direct solver; mps has neither)" % dev)
         groups, extra = None, ""
-        if o["tree_materials"]:
+        if o["structure_materials"]:
             lab = np.asarray(problem.tet_label, np.int64)
             if len(lab) != len(self.tets):
-                raise ValueError("torch solver: tree_materials needs problem.npz with tet_label (fem_setup in model "
-                                 "accurate)")
-            mats = {int(k): v for k, v in o["tree_materials"].items()}
+                raise ValueError("torch solver: structure_materials needs problem.npz with tet_label (fem_setup with the "
+                                 "structures)")
+            mats = {int(k): v for k, v in o["structure_materials"].items()}
             par = ~np.isin(lab, list(mats))
             groups = [(np.flatnonzero(par), o["material"], o["material_params"], 1.0, None)]
             for k, m in sorted(mats.items()):
@@ -158,7 +158,7 @@ class TorchSolver(NodalSolver):
                 if len(idx):
                     groups.append((idx, m.get("material", "neo_hookean"), m.get("material_params", {}),
                                    float(m["E_ratio"]), float(m["nu"])))
-            extra = "; trees: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
+            extra = "; structures: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
                                             for k, m in sorted(mats.items()))
         self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, groups=groups)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda", o["linear_ordering"])
