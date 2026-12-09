@@ -8,15 +8,36 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
-- [x] Airways and vessels in the mechanics: `model: "accurate"` (branch, 2026-12-08): `inputs.trees`, mesh refined along them (`fem_setup.trees`, Netgen local size), tetrahedra tagged by centroid, a material per tree (`physics.materials.<tree>`, E absolute), torch core; METHODOLOGY.md 3.4.2, results 5n.
-- [ ] Literature E and nu of airways, arteries, veins (placeholders in `predict.TREE_MATERIALS`).
-- [ ] Inflated trees of the cohort: now pulled back through the v2 fits (sample, results 5n); better: iterate fit-with-trees ↔ pull back, or inflate the collapsed lung with the trees.
-- [ ] Fit of E with the trees (their E is absolute, so the ratio changes with E: Jacobian term), then the new rule and leave-one-out with Edoardo (server).
-- [ ] Speed of model accurate (~4 s per Newton iteration at 50 k tets): closed-form Neo-Hookean tangent, torch.compile, GPU on the server; sequence frames.
-- [ ] Slicer extension: Fast / Accurate choice, tree inputs (segments), after the package part is validated.
 - [x] Tumour (0.4.0): its segment as a closed surface (`inputs.tumour`), passive (material = the parenchyma's), tracked through the run and the sequence; `physics.materials` ready for other materials (METHODOLOGY.md 5.1).
-- [ ] Materials of their own for the tumour / vessels: their elements in the mesh (Netgen subdomains, or a local refinement: results 5m) and a material per element in the cores.
-- [ ] Slicer extension: merge its branch `exp/live-surgery-simulation` (tumour input) with `physics.materials` (it writes `physics.material.nu`) and pin 0.4.0.
+- [x] Slicer extension merged with its branch (tumour input), `physics.materials`, pinned to 0.4.0, surface nodes selectable (extension `main` = its branch).
+- [x] Airways and vessels in the mechanics, first version: `model: "accurate"` (branch, 2026-12-08): `inputs.trees`, mesh refined along them (`fem_setup.trees`, Netgen local size), tetrahedra tagged by centroid, a material per tree (`physics.materials.<tree>`, E absolute), torch core; METHODOLOGY.md 3.4.2, results 5n. **Not merged in main yet**: the points below first (Edoardo and Domenico, 2026-12-09).
+
+### Model accurate: before the merge
+
+- [ ] **One path for the structures inside the lung.** In 0.4.0 the structures (`config.STRUCTURES`) go through `fem/structures.py`, the one place where a run learns which structure has which material, and forward / results / sequence know only that facade. The trees went around it (`config.TREES`, `PhysicsConfig.tree_materials`, `fem/trees.py` called from `setup.py`, the summary entry written in `results.py`), and the tumour with a material of its own is still refused while the trees have one. Make the trees structures like the tumour: one list of structures with their input (`inputs.<structure>`), their material (`physics.materials.<structure>`: `"parenchyma"` = passive, tracked by barycentric coordinates; a material dict = own elements, mesh refined and tetrahedra tagged), their mesh label and their summary entry, all through `structures.py` (`load`, `mesh` for `fem_setup`, `solver_materials` for `config.solver_options`, `write_state`, `write_frames`). Then the tumour gets its own material for free (a stiffer, nearly incompressible tumour), and `model: "accurate"` is simply "some structure has its own material".
+- [ ] **Results 5n: say what the ASSD shows.** The error is on the lung surface only (no ground truth for the trees); the three rows use E and q0 fitted with model fast (the fast model is favoured), and the collapses differ (27.8 vs 24.2 %), so the lower ASSD of the accurate row does not mean a better model. 5n shows that the model accurate runs (mesh, materials per group, convergence, times), not that it is more accurate.
+- [ ] **Airway material = the lumen.** The airway segment is the lumen (air), rasterised as a solid cylinder: the literature E of the bronchial wall does not apply as is. Use an effective stiffness of the filled tube (wall thickness / radius), or tag only a shell (the wall) around the lumen. Vessels: lumen full of blood, nearly incompressible, so the solid with nu 0.45 is closer.
+- [ ] **Decide (Edoardo, Domenico): trees' E absolute or relative to the parenchyma.** Absolute (now): physical (a bronchial wall is not stiffer because the parenchyma is), needs the Jacobian term of the ratio for the E fit, and the accurate rule holds only for those tree materials. Ratio: the E fit works as it is, one rule for any ratio, but not physical. Suggested: absolute, if the literature values are reliable.
+- [ ] Literature E and nu of airways (effective, see above), arteries, veins (placeholders in `predict.TREE_MATERIALS`).
+- [ ] Fit of E with the trees (with E absolute: the Jacobian term of E_tree / E).
+- [ ] Speed (~4 s per Newton iteration at 50 k tets, a fit of 10–20 solves = hours per patient on CPU): closed-form Neo-Hookean tangent, torch.compile, GPU on the server; sequence frames.
+- [ ] Tree segmentations of all the cohort patients (which exist?).
+
+### Model accurate: tests (server, GPU), in this order
+
+Separate the two effects: the finer mesh and the stiff trees.
+
+- [ ] **T0, the mesh alone.** Fit of E and q0 on the 16 patients with the accurate mesh and the trees with the parenchyma's material. How much E and q0 change from the discretisation only (karl01: +0.4 points of collapse at the same pressure). Small: the fast mesh is fine and what changes later is the materials'.
+- [ ] **T1, inflated trees.** Pull-back of each patient's trees through its v3 fit (`fitE_on003`): the trees segmented on the pneumothorax CT, located in the fitted (collapsed) tetrahedra, moved back to the inflated ones.
+- [ ] **T2, accurate fit** with the literature materials, the 16 patients: E and q0 against model fast (the fast E is an effective E that includes the trees: the parenchyma's E should come out lower), and the surface ASSD at equal fit.
+- [ ] **T3, iterate the pull-back.** Pull back again through the accurate fit's deformation, fit again, until the inflated trees stop moving. Removes the circularity (the inflated trees made by the model without trees). Below 1 mm after the first iteration: the circularity was negligible.
+- [ ] **T4, accurate rule + leave-one-out.** A rule per model in `rules.json` (`fast` = today's, unchanged; `accurate`), the accurate one recording the tree materials it was fitted with and refused with others (new literature values = recalibrate). LOO error accurate vs fast, same metric: does the model accurate predict better? If T2 shows no gain on the surface, its only gain is inside (tumour, vessels), which T4 cannot validate: think twice before the full LOO.
+- [ ] **What the re-collapsed trees measure.** Pull back and collapse with the same model: the segmented trees come back by construction (a code check). With the accurate fit (T3): how much the model accurate moves the trees from the fast one (consistency, not validation). With the LOO prediction (T4, collapse from the rule): distance to the trees segmented on the collapsed CT, almost a ground truth but optimistic (the inflated trees were pulled back from that same collapsed CT): report it as such.
+- [ ] **Ground truth of the trees: patient_6** (inflated 6_1 and collapsed 6_3, see Data): the trees segmented on both, the inflated ones as input, the collapsed ones as the target (centerlines, bifurcations), no pull-back. The only real test of the trees' positions.
+
+### Model accurate: after
+
+- [ ] Slicer extension: Fast / Accurate choice, tree inputs (segments), after the package part is validated.
 
 ## Server runs
 
