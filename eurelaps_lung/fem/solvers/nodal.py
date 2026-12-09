@@ -23,6 +23,12 @@ options: the GetFEMSolver ones (order must be 1), plus
                  Hess phi] (exact). Contact is part of the one Newton solve: no rounds, no
                  linearisation to keep, and the Jacobian is exact
   linear_solver  auto | cudss (nvmath-python, CUDA) | pardiso (pypardiso) | scipy (SuperLU); None = auto
+  linear_ordering  SuperLU column ordering: colamd (its default) | symmetric (minimum degree on A + A^T,
+                 symmetric mode, diagonal pivots preferred: 1.5x faster on the large tree meshes, same
+                 solution to 1e-13; model accurate)
+  newton_reuse   0 = a new tangent and factorisation at every Newton iteration (GetFEM's Newton); r > 0 =
+                 keep the factorisation while each iteration reduces the residual below r times the last
+                 (modified Newton; model accurate: the factorisation is ~85 % of a solve on 50 k tets)
   adaptive_steps false: fixed sub-steps (load_steps ladders); true: load steps halve on failure and
                  double after success (common.adaptive_path), down to min_load_step of the path
   max_solve_s    None, or seconds after which one solve() gives up (counted as failed)
@@ -128,7 +134,10 @@ LS_MAX_RATIO, LS_MIN_ALPHA, LS_MULT = 1.5, 1e-3, 0.6
 class LinearSolver:
     """Sparse direct solve A X = B (B: vector or matrix), A in CSR, on the host (numpy in and out)."""
 
-    def __init__(self, backend, cuda):
+    def __init__(self, backend, cuda, ordering="colamd"):
+        if ordering not in ("colamd", "symmetric"):
+            raise ValueError("linear_ordering must be colamd or symmetric")
+        self.ordering = ordering
         self.backend = backend or "auto"
         if self.backend == "auto":
             self.backend = "scipy"
@@ -163,8 +172,28 @@ class LinearSolver:
         if self.backend == "pardiso":
             import pypardiso
             return pypardiso.spsolve(A.tocsr(), np.ascontiguousarray(B))
+        return self.factorize(A)(B)
+
+    def factorize(self, A):
+        """A function B -> A^-1 B that keeps the factorisation (SuperLU; the other backends solve anew)."""
+        if self.backend != "scipy":
+            return lambda B: self._solve_other(A, B)
         from scipy.sparse.linalg import splu
-        return splu(A.tocsc()).solve(B)
+        if self.ordering == "symmetric":
+            lu = splu(A.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.01, options=dict(SymmetricMode=True))
+        else:
+            lu = splu(A.tocsc())
+        return lu.solve
+
+    def _solve_other(self, A, B):
+        if self.backend == "cudss":
+            from nvmath.sparse.advanced import DirectSolver
+            with DirectSolver(A.tocsr(), np.asfortranarray(B)) as s:
+                s.plan()
+                s.factorize()
+                return np.asarray(s.solve())
+        import pypardiso
+        return pypardiso.spsolve(A.tocsr(), np.ascontiguousarray(B))
 
 
 class NodalSolver(ForwardSolver):
@@ -368,6 +397,23 @@ class NodalSolver(ForwardSolver):
             self.times["linear_s"] += time.time() - t0
             self.times["linear_solves"] += 1
 
+    def _factorize(self, A):
+        """A function B -> A^-1 B keeping the factorisation (newton_reuse), timed as a linear solve."""
+        t0 = time.time()
+        try:
+            solve = self.lin.factorize(A)
+        finally:
+            self.times["linear_s"] += time.time() - t0
+            self.times["linear_solves"] += 1
+
+        def timed(B):
+            t1 = time.time()
+            try:
+                return np.asarray(solve(B))
+            finally:
+                self.times["linear_s"] += time.time() - t1
+        return timed
+
     # ---- model per clustering level ----
     def set_regions(self, labels, n_regions):
         self.labels = np.asarray(labels)
@@ -429,6 +475,7 @@ class NodalSolver(ForwardSolver):
             return self._fail("inverted")
         res = np.abs(R[f]).sum()
         crit, it = res, 0
+        reuse, lu = float(o.get("newton_reuse") or 0.0), None   # modified Newton: keep the factorisation
         if self.trace is not None:
             self._record(it, U, res, crit, None, 0)
         try:
@@ -441,7 +488,12 @@ class NodalSolver(ForwardSolver):
                 if time.time() > self._deadline:
                     return self._fail("time")
                 try:
-                    dx = self._linsolve(A, -R[f]).ravel()
+                    if reuse:
+                        if lu is None:
+                            lu = self._factorize(A)
+                        dx = lu(-R[f]).ravel()
+                    else:
+                        dx = self._linsolve(A, -R[f]).ravel()
                 except Exception:
                     return self._fail("linear")
                 alpha, n_ls = 1.0, 0
@@ -458,7 +510,12 @@ class NodalSolver(ForwardSolver):
                 if not np.isfinite(rt):
                     return self._fail("inverted" if Rt is None else "nonfinite")
                 U, it = Ut, it + 1
-                R, A = self._assemble_at(U, True)
+                if reuse and lu is not None and conv_alpha == 1.0 and rt < reuse * res:
+                    R = Rt                                       # good step: keep the factorisation
+                    self.counts["newton_reused"] = self.counts.get("newton_reused", 0) + 1
+                else:
+                    lu = None
+                    R, A = self._assemble_at(U, True)
                 if R is None:
                     return self._fail("inverted")
                 res = np.abs(R[f]).sum()

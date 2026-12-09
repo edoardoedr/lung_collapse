@@ -179,6 +179,8 @@ Examples:
 | `wall_max_updates` | 6 | `outer` only: maximum rounds per solve; not settled by then = failed. The configs use 15. | 4–15 |
 | `wall_settle_mm` | 0.05 | `outer` only: the rounds stop when the linearised gap is within this of the true one near the wall. The configs use 0.5. | 0.01–1 mm |
 | `linear_solver` | `null` | Sparse solver. `torch` / `warp`: `null` = cuDSS on GPU, else pardiso, else scipy. | `cudss`, `pardiso`, `scipy`, `null` |
+| `linear_ordering` | `colamd` (`symmetric` in model accurate) | SuperLU column ordering: `symmetric` = minimum degree on A + Aᵀ in symmetric mode, 1.5× faster on the tree meshes (same solution to 1e-13). | `colamd`, `symmetric` |
+| `newton_reuse` | 0 (0.8 in model accurate) | 0 = new tangent and factorisation at every Newton iteration (as GetFEM). r > 0 = modified Newton: keep the factorisation while each full step brings the residual below r × the last one. Same converged state (to the Newton tolerance); karl01 accurate 258 → 129 s per solve. | 0, 0.5–0.9 |
 | `device` | `null` | `torch` / `warp`: e.g. `cuda:0` or `cpu`. `null` = GPU if available. | device name |
 | `order` | 1 | Element order (1 only for `torch` / `warp`). | 1 |
 | `pressure_sign` | 1.0 | Sign of the pressure term; the start-up check corrects it if wrong. | +1, −1 |

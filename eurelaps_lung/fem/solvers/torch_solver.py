@@ -161,7 +161,7 @@ class TorchSolver(NodalSolver):
             extra = "; trees: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
                                             for k, m in sorted(mats.items()))
         self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, groups=groups)
-        self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
+        self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda", o["linear_ordering"])
         fe = self.fem
         if self.wall is not None:
             self.tActive = fe.tensor(~self.clamped)

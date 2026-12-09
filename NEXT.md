@@ -20,7 +20,7 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 - [ ] **Decide (Edoardo, Domenico): trees' E absolute or relative to the parenchyma.** Absolute (now): physical (a bronchial wall is not stiffer because the parenchyma is), needs the Jacobian term of the ratio for the E fit, and the accurate rule holds only for those tree materials. Ratio: the E fit works as it is, one rule for any ratio, but not physical. Suggested: absolute, if the literature values are reliable.
 - [ ] Literature E and nu of airways (effective, see above), arteries, veins (placeholders in `predict.TREE_MATERIALS`).
 - [ ] Fit of E with the trees (with E absolute: the Jacobian term of E_tree / E).
-- [ ] Speed (~4 s per Newton iteration at 50 k tets, a fit of 10–20 solves = hours per patient on CPU): closed-form Neo-Hookean tangent, torch.compile, GPU on the server; sequence frames.
+- [ ] Speed (~4 s per Newton iteration at 50 k tets, a fit of 10–20 solves = hours per patient on CPU). Done 2026-12-09: the cost was SuperLU's factorisation, not torch; symmetric ordering + modified Newton (`linear_ordering`, `newton_reuse`, set by model accurate): one solve 258 → 129 s on 2 cloud cores (results 5n). Left: reuse the factorisation across load steps, GPU (cuDSS) on the server, coarser tree sizes (a modelling choice).
 - [ ] Tree segmentations of all the cohort patients (which exist?).
 
 ### Model accurate: tests (server, GPU), in this order

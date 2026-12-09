@@ -44,6 +44,7 @@ STRUCTURES = ("tumour",)
 # "fast" (default): the lung alone, as before; inputs.trees is then not used.
 MODELS = ("fast", "accurate")
 TREES = ("airways", "arteries", "veins")          # labels 1, 2, 3 of the tetrahedra (0 = parenchyma)
+ACCURATE_NEWTON_REUSE = 0.8                       # model accurate: keep the factorisation while |R| drops by 20 %
 
 
 # ------------------------------------------------------------------------------------------------
@@ -572,6 +573,9 @@ class PipelineConfig:
                 raise NotImplementedError("model accurate with E fitted: the trees' E is absolute, so their stiffness "
                                           "relative to the parenchyma changes with E (not implemented yet); fix E")
             # the cores work with E = 1 (q = p / E): a tree's stiffness is its E over the parenchyma's
+            # the tree meshes are ~20x larger: SuperLU's factorisation is most of a solve (analysis/results.md 5n)
+            o.setdefault("linear_ordering", "symmetric")
+            o.setdefault("newton_reuse", ACCURATE_NEWTON_REUSE)
             o["tree_materials"] = {}
             for label, t in enumerate(TREES, start=1):
                 m = self.physics.tree_materials.get(t)

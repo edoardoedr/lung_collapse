@@ -155,5 +155,25 @@ def test_material_groups():
     return "split = single to 1e-12; x7 group: forces and tangent x7; own nu used"
 
 
+def test_linear_orderings():
+    """SuperLU with the symmetric ordering and the factorisation kept give the default's solution."""
+    import scipy.sparse as sp
+    from eurelaps_lung.fem.solvers.nodal import LinearSolver
+    rng = np.random.default_rng(0)
+    n = 600
+    A = sp.random(n, n, density=0.01, random_state=1)
+    A = (A + A.T + sp.eye(n) * 10.0 + sp.random(n, n, density=0.002, random_state=2) * 0.1).tocsr()
+    b = rng.normal(size=(n, 2))
+    x0 = LinearSolver("scipy", False).solve(A, b)
+    solve = LinearSolver("scipy", False, "symmetric").factorize(A)
+    assert np.allclose(solve(b), x0, rtol=1e-10, atol=1e-12) and np.allclose(solve(b[:, 0]), x0[:, 0], rtol=1e-10)
+    try:
+        LinearSolver("scipy", False, "metis")
+        raise AssertionError("unknown ordering accepted")
+    except ValueError:
+        pass
+    return "symmetric ordering = colamd to 1e-10, factorisation reused for two right-hand sides"
+
+
 if __name__ == "__main__":
     stubs.run_tests(globals())
