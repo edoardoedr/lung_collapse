@@ -41,9 +41,9 @@ Lung-collapse model for a GNN surrogate of lung collapse in VATS surgery, as the
   - `tests/stubs.py`: `MagicMock` stand-ins for the heavy libraries, and the test runner.
   - `tests/numpy_core.py`: a numpy Neo-Hookean core on `NodalSolver` (same physics, complex-step tangent). Use it as `"core": "numpy_core:NumpySolver"`. Slow (seconds per solve): give it `max_solve_s`.
   - `tests/sdf_numpy.py`, `tests/fakes.py`: numpy closest point / signed distance, patched over the VTK helpers of `fem/geometry.py`, so that `fit.run` / `forward.run` work end to end.
-  - They run on the local `results/karl04_noreg_hilum_wall/fem/setup/problem.npz` (skipped without it); the wall grid (4 mm) is cached in `tests/.cache/`.
+  - They run on the local `results/karl04/fem/setup/problem.npz` (campaign v3 setup, Netgen; the old `results/karl04_noreg_hilum_wall/` is still used if present; skipped without either); the wall grid (4 mm) is cached in `tests/.cache/`.
 - **Server output folders.** Current: `/home/jovyan/Dataset_Lungs/{HD_dataset/FEM_v3_HD, CZ_dataset/FEM_v3_CZ}/<p>/` (the configs' `output_dir` since 2026-12-02), built from scratch by the pipeline (Netgen setup, hilum on the inflated lung, barrier); `inputs.ct` = the server CT `/home/jovyan/Dataset_Lungs/{HD,CZ}_dataset/raw/<p>.nii[.gz]` (same files as `Input_CT/` on the Mac, checked by md5), read with itk (no SimpleITK in `lungfem`). Previous calibration (frozen): `FEM_v2_{HD,CZ}/<p>` (gmsh setups copied by `scripts/init_output_dir.py`, collapsed-lung hilum, no barrier; `FEM_v2_netgen_*` the Netgen comparison). Old code: `.../FEM_fit_{HD,CZ}/<p>_noreg_hilum[_wall]`.
-- `results/` on the Mac is a downloaded copy of the old server folders. Old layout: `fem/<run>/result_summary.json`, `best_state.npz`; new layout: `runs/<run_name>/summary.json`, `state.npz`. Check the file dates against the git log before saying which code a run used.
+- `results/<p>/` on the Mac is a copy of the campaign v3 folders `FEM_v3_{HD,CZ}/<p>` (2026-12-09: setup, ct, fits `fitE*`, leave-one-outs `loo*`, C3 `c3_*`; table `analysis/runs_v3.csv`); the older copies were deleted. Old layout: `fem/<run>/result_summary.json`, `best_state.npz`; new layout: `runs/<run_name>/summary.json`, `state.npz`. Check the file dates against the git log before saying which code a run used.
 
 ## Commands
 
@@ -67,6 +67,7 @@ python scripts/add_wall_field.py --config configs/<p>.json [--grid 1.5] [--smoot
 python scripts/init_output_dir.py --configs configs/*.json [--apply]   # new output_dir <- setup + v2 runs of the old one (dry run without --apply)
 python scripts/check_jacobian.py --config configs/<p>.json [--set ...] [--solver getfem] [--options '{...}']
 python scripts/compare_warp_getfem.py --config configs/<p>.json [--core torch] [--timing] [--fit] [--wall-only]
+python scripts/compare_precision.py --config configs/<p>.json --from-fit RUN [--dtype float32] [--device cpu|cuda|mps] [--ref-device cpu] [--tol 1e-5 1e-4] [--jacobian] [--set ...]   # torch float32 (or another device) vs float64 on a run's load
 python scripts/wall_diagnose.py --config configs/<p>.json [--q 0.3] [--from-fit RUN] [--perturb r ...] [--set ...]
 python scripts/collapse_sequence.py --config configs/<p>.json [--frames 30] [--mode fem|linear] [--set run_name=...]
 python -m py_compile main_*.py eurelaps_lung/*.py eurelaps_lung/fem/*.py eurelaps_lung/fem/solvers/*.py scripts/*.py
@@ -168,4 +169,5 @@ Open tasks and decisions are in NEXT.md, open problems in analysis/results.md se
 - Decided (user, 2026-11-17): `newton_maxit` 50 in the configs (30 was reached inside some solves with the `potential` wall), wall smoothing σ 3 mm kept (points leave the true wall by ~2.5 mm beyond the margin).
 - `level_min_improve` 0.005 may stop levels early (0.001–0.002 suggested). Seen 2026-11-17 on the synthetic test (`test_fit_recovers_parameters`, numpy core): truth E 1200 / start 2500 at density 200 stops on "level plateau" at ASSD 0.48 mm (E 1167, q0 0.344), while the same slopes at density 250 converge to 0.0006 mm; the test now uses E 960 / start 2000.
 - `summarize_runs.py` is the table of the runs (no pressure-pattern analysis, no plots; the old layout's `summarize_fits.py` is in git history).
+- **float32 / mps** (`solver.options.dtype`, 2026-12-09, experimental, not yet run): `TorchFEM` in float32 (coordinates centred, cast on the host before sending: mps has no float64), every tensor back to float64 by `torch_solver._host`, so Newton, the wall field, the barrier, the body force and the linear solve (SuperLU / Pardiso / cuDSS) stay float64 on the host. `device: null` picks mps only with float32. `newton_tol` < 1e-6 with float32 is warned (the |R|_1 floor). `solver_stats` has `assembly_s`, `linear_s`, `assemblies`, `linear_solves` since then.
 - Possible speed-ups: torch assembly (`torch.compile`, closed-form Neo-Hookean tangent).

@@ -4,9 +4,14 @@ automatic differentiation (torch.func), so a new material needs no derivation.
 
 Residual, Newton, load path, wall rounds, linear solvers and Jacobian: nodal.py (shared with the
 Warp core); options documented there, plus
-  device           "cpu" | "cuda" | "cuda:N" | None (= cuda if available, else cpu). The solve
-                   needs float64 and a sparse direct solver, so "mps" (Apple GPU, float32 only)
-                   is refused here; TorchFEM below runs on mps for residual-only uses
+  device           "cpu" | "cuda" | "cuda:N" | "mps" | None (= cuda if available, else mps with
+                   dtype float32 if available, else cpu). "mps" (Apple GPU) needs dtype float32
+  dtype            "float64" (default) | "float32": precision of the assembly only. Newton, the
+                   wall field, the barrier, the body force and the sparse direct solve stay float64
+                   on the host (mixed precision: the tangent and the residual are rounded to float32,
+                   then accumulated in float64). The residual then has a rounding floor far above
+                   the default newton_tol 1e-7 (|R|_1 summed over all dofs): raise newton_tol
+                   (scripts/compare_precision.py measures the floor and the error against float64)
   material         name in materials.MATERIALS (default "neo_hookean" = GetFEM / Warp)
   material_params  dict of the material's fixed parameters (e.g. {"c01_fraction": 0.3})
 
@@ -25,6 +30,26 @@ from .materials import MATERIALS, det3
 from .nodal import LinearSolver, NodalSolver
 
 log = logging.getLogger(__name__)
+
+
+DTYPES = {"float64": torch.float64, "float32": torch.float32}
+FLOAT32_TOL_WARN = 1e-6      # newton_tol below this with float32 assembly: warned (not measured yet)
+
+
+def default_device(dtype):
+    """device None: cuda if available, else mps (float32 only) if available, else cpu."""
+    if torch.cuda.is_available():
+        return "cuda"
+    mps = getattr(torch.backends, "mps", None)
+    if dtype == torch.float32 and mps is not None and mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def _host(t):
+    """Tensor -> float64 numpy array on the host (no copy when it is already float64 on the cpu): the
+    Newton and the linear solve accumulate in float64 whatever the assembly's precision."""
+    return np.asarray(t.detach().cpu().numpy(), dtype=np.float64)
 
 
 def get_material(name, params=None):
@@ -49,24 +74,31 @@ class TorchFEM:
     def __init__(self, nodes, tets, faces, material="neo_hookean", material_params=None,
                  device="cpu", dtype=torch.float64):
         self.device, self.dtype = torch.device(device), dtype
+        self.np_dtype = np.float64 if dtype == torch.float64 else np.float32
         t = functools.partial(torch.as_tensor, device=self.device)
         X = np.asarray(nodes, float)
         T = np.asarray(tets, np.int64)
         Dm = np.stack([X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]], X[T[:, 3]] - X[T[:, 0]]], axis=2)
         Bi = np.linalg.inv(Dm)                                  # rows = gradients of N1..N3
         Gr = np.concatenate([-Bi.sum(axis=1, keepdims=True), Bi], axis=1)   # (E, 4, 3), N0 = 1 - N1 - N2 - N3
-        self.X = t(X, dtype=dtype)
+        # X enters only through differences (pressure areas): below float64 it is stored relative to
+        # its centre, so that LPS coordinates of ~300 mm do not cost their rounding on the face edges
+        Xs = X if dtype == torch.float64 else X - X.mean(axis=0)
+        self.X = self.tensor(Xs)
         self.T = t(T)
         self.faces = t(np.asarray(faces, np.int64))
-        self.G = t(Gr, dtype=dtype)
-        self.V = t(np.linalg.det(Dm) / 6.0, dtype=dtype)
+        self.G = self.tensor(Gr)
+        self.V = self.tensor(np.linalg.det(Dm) / 6.0)
         self.nn = len(X)
         self.W = get_material(material, material_params)
         self._P = vmap(grad(self.W), in_dims=(0, None))                  # dW/dF
         self._C = vmap(jacfwd(grad(self.W)), in_dims=(0, None))          # d2W/dF2
 
     def tensor(self, a):
-        return torch.as_tensor(a, dtype=self.dtype, device=self.device)
+        if isinstance(a, torch.Tensor):
+            return a.to(dtype=self.dtype, device=self.device)
+        # cast on the host first: mps has no float64, so a float64 array cannot be sent there as is
+        return torch.as_tensor(np.asarray(a, dtype=self.np_dtype), device=self.device)
 
     def deformation_gradient(self, U):
         """F (E, 3, 3) and J (E,)."""
@@ -111,23 +143,32 @@ class TorchFEM:
 
 class TorchSolver(NodalSolver):
     name = "torch"
-    extra_defaults = {"device": None, "material": "neo_hookean", "material_params": {}}
+    extra_defaults = {"device": None, "dtype": "float64", "material": "neo_hookean", "material_params": {}}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
         o = self.options
-        dev = o["device"] or ("cuda" if torch.cuda.is_available() else "cpu")
-        if torch.device(dev).type not in ("cpu", "cuda"):
-            raise ValueError("torch solver: device must be cpu or cuda, not '%s' (the solve needs float64 "
-                             "and a sparse direct solver; mps has neither)" % dev)
-        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev)
+        dtype = DTYPES.get(o["dtype"])
+        if dtype is None:
+            raise ValueError("torch solver: dtype must be %s, not %r" % (" or ".join(DTYPES), o["dtype"]))
+        dev = o["device"] or default_device(dtype)
+        kind = torch.device(dev).type
+        if kind not in ("cpu", "cuda", "mps"):
+            raise ValueError("torch solver: device must be cpu, cuda or mps, not '%s'" % dev)
+        if kind == "mps" and dtype != torch.float32:
+            raise ValueError("torch solver: device mps needs dtype float32 (the Apple GPU has no float64)")
+        if dtype != torch.float64 and o["newton_tol"] < FLOAT32_TOL_WARN:
+            log.warning("torch solver: dtype %s with newton_tol %g: the residual's rounding floor is likely "
+                        "higher (fail_maxit); measure it with scripts/compare_precision.py and raise newton_tol",
+                        o["dtype"], o["newton_tol"])
+        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
         fe = self.fem
         if self.wall is not None:
             self.tActive = fe.tensor(~self.clamped)
             self.tArea0 = fe.tensor(self.area0)
             self.tQB, self.tQW = fe.tensor(self.qb), fe.tensor(self.qw)
-        self._log_setup(fe.device, ", material %s %s" % (o["material"], o["material_params"] or ""))
+        self._log_setup(fe.device, ", %s, material %s %s" % (o["dtype"], o["material"], o["material_params"] or ""))
 
     def _wall(self, U, compute_K):
         """c (pos(g)^2 - pos(g-e)^2) wallN.du on the reference faces (wall_quadrature), wallN / wallG
@@ -165,10 +206,10 @@ class TorchSolver(NodalSolver):
             f = f + fw
             if compute_K:
                 Fb = Fb + Fw
-        R = f.reshape(-1).cpu().numpy()
+        R = _host(f.reshape(-1))
         if not np.all(np.isfinite(R)):
             return None, None
-        A = self._csr(fe.elastic_blocks(F, self.nu).cpu().numpy(), Fb.cpu().numpy()) if compute_K else None
+        A = self._csr(_host(fe.elastic_blocks(F, self.nu)), _host(Fb)) if compute_K else None
         return R, A
 
     def _dfint_dnu(self, U):
@@ -177,4 +218,4 @@ class TorchSolver(NodalSolver):
         Ut = fe.tensor(U.reshape(-1, 3))
         nu = fe.tensor(self.nu)
         _, d = jvp(lambda n: fe.internal_forces(Ut, n), (nu,), (torch.ones_like(nu),))
-        return d.reshape(-1).cpu().numpy()
+        return _host(d.reshape(-1))

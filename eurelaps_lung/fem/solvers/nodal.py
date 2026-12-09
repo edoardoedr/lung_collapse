@@ -674,7 +674,9 @@ class NodalSolver(ForwardSolver):
         return dU[self.surf_rows]
 
     def stats(self):
-        return dict(self.counts)
+        """Counters, and the time spent in assembly / linear solves (where a run's time goes: the
+        assembly is what a GPU or float32 speeds up, the sparse direct solve stays on the host)."""
+        return {**self.counts, **{k: round(v, 3) if isinstance(v, float) else v for k, v in self.times.items()}}
 
     def get_state(self):
         return None if self.U is None else self.U.copy()

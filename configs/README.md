@@ -171,7 +171,8 @@ Examples:
 | `wall_max_updates` | 6 | `outer` only: maximum rounds per solve; not settled by then = failed. The configs use 15. | 4–15 |
 | `wall_settle_mm` | 0.05 | `outer` only: the rounds stop when the linearised gap is within this of the true one near the wall. The configs use 0.5. | 0.01–1 mm |
 | `linear_solver` | `null` | Sparse solver. `torch` / `warp`: `null` = cuDSS on GPU, else pardiso, else scipy. | `cudss`, `pardiso`, `scipy`, `null` |
-| `device` | `null` | `torch` / `warp`: e.g. `cuda:0` or `cpu`. `null` = GPU if available. | device name |
+| `device` | `null` | `torch` / `warp`: e.g. `cuda:0` or `cpu`; `torch` also `mps` (Apple GPU, needs `dtype` `float32`). `null` = CUDA GPU if available, else (torch, `float32`) mps if available, else cpu. | device name |
+| `dtype` | `float64` | `torch` only: precision of the assembly (stress, tangent, pressures). Newton, wall field, barrier, body force and the sparse direct solve stay float64 on the host. `float32` (experimental, 2026-12-09) for the Apple GPU (`mps`) or a faster GPU assembly: the residual has a rounding floor above the default `newton_tol`, so raise it (measure with `scripts/compare_precision.py`). | `float64`, `float32` |
 | `order` | 1 | Element order (1 only for `torch` / `warp`). | 1 |
 | `pressure_sign` | 1.0 | Sign of the pressure term; the start-up check corrects it if wrong. | +1, −1 |
 

@@ -43,7 +43,8 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 - [ ] The inflated-lung CT mode (`ct` step without the collapsed lung) has never seen a real preoperative CT: check it when one is available.
 - [ ] Open: hilum clamp from the airways only, or the vessels required too (the extension needs them segmented).
-- [ ] Future tests: forward in float32 against float64 (needs a `dtype` option in `TorchSolver` and a looser `newton_tol`); a Mac sparse LU against SciPy SuperLU, only if the linear solve is the bottleneck; a surface remesh without pyacvd (Netgen's STL remesh or gmsh, GPL) if pyacvd breaks in Slicer (different surface nodes: the calibration must be redone).
+- [ ] **float32 / Apple GPU (mps)** (`solver.options.dtype`, 2026-12-09; the goal: fits and leave-one-outs on a Mac): on the server, `scripts/compare_precision.py --from-fit fitE_on003` on a few patients (device `cpu` and `cuda`) to measure the Newton floor, the surface error and the Jacobian error, and choose `newton_tol`; then a float32 `fitE` and leave-one-out against `fitE_on003` / `loo_on003`; then on a Mac with torch (`device mps`), timing assembly vs SuperLU (`solver_stats` `assembly_s`, `linear_s`).
+- [ ] Future tests: a Mac sparse LU against SciPy SuperLU, only if the linear solve is the bottleneck; a surface remesh without pyacvd (Netgen's STL remesh or gmsh, GPL) if pyacvd breaks in Slicer (different surface nodes: the calibration must be redone).
 
 ## Towards the GNN
 

@@ -142,7 +142,7 @@ def test_body_force():
     assert Us is not None, s.stats()
     J = s.jacobian(q, 0.4, with_body=True)[:, -1]
     state, fq = s.get_state(), s.fq.copy()
-    e, out = 1e-7, []
+    e, out = 1e-8, []    # the contact set changes within +-1e-7 on the Netgen setup (FD rel 4e-5 there)
     for sgn in (1.0, -1.0):
         s.set_state(state, None, body=beta)
         s.fq_last = fq.copy()
