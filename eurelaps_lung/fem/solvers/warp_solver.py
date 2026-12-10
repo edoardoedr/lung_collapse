@@ -167,7 +167,7 @@ class WarpSolver(NodalSolver):
     def __init__(self, problem, options):
         super().__init__(problem, options)
         self.device = dev = wp.get_device(self.options["device"])
-        self.lin = LinearSolver(self.options["linear_solver"], dev.is_cuda, self.options["linear_ordering"])
+        self.lin = LinearSolver(self.options["linear_solver"], dev.is_cuda)
         T, faces = self.tets, self.faces
         self.wX = wp.array(self.X, dtype=wp.vec3d, device=dev)
         self.wT = wp.array(T.astype(np.int32), dtype=wp.vec4i, device=dev)

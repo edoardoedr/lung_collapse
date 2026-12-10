@@ -95,7 +95,7 @@
     }
   },
   "solver": {
-    "_comment": "torch core on the CPU in float64, SciPy SuperLU: the same on every platform (the same results on the Mac and in 3D Slicer). On a CUDA server: device null, linear_solver null (auto: cuda + cuDSS)",
+    "_comment": "the standard (user, 2026-12-10): device null = cuda, else mps (Apple GPU, float32 assembly, newton_tol raised to 1e-6), else cpu (float64); linear_solver null = cuDSS on cuda, else pardiso, umfpack, SuperLU in symmetric mode, the first installed (3D Slicer: SuperLU symmetric). Results differ between platforms by ~1e-5 mm (float32 on mps) or ~1e-14 (solvers). device \"cpu\" + linear_solver \"scipy\" = the same on every platform (before 2026-12-10)",
     "core": "torch",
     "wall_update": "potential",
     "order": 1,
@@ -107,8 +107,8 @@
     "wall_settle_mm": 0.5,
     "adaptive_steps": true,
     "max_solve_s": 600,
-    "device": "cpu",
-    "linear_solver": "scipy"
+    "device": null,
+    "linear_solver": null
   },
   "collapse": {
     "sequence_frames": 30

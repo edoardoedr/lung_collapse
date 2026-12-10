@@ -22,7 +22,7 @@ OPTIONAL = ("torch", "warp", "getfem", "itk", "sklearn", "nvmath", "pypardiso", 
 PREDICTION_MODULES = ("eurelaps_lung.predict", "eurelaps_lung.surface_mesh", "eurelaps_lung.hilum",
                       "eurelaps_lung.fem.setup", "eurelaps_lung.fem.forward", "eurelaps_lung.fem.sequence",
                       "eurelaps_lung.fem.results", "eurelaps_lung.fem.solvers.nodal", "eurelaps_lung.calibration",
-                      "eurelaps_lung.ct")
+                      "eurelaps_lung.ct", "eurelaps_lung.fem.solvers.device")
 
 IMPORT_CHECK = r"""
 import importlib.abc, sys
@@ -73,12 +73,12 @@ def test_default_config():
     E = 10 ** (E_RULE_A + E_RULE_B * 40.0)
     assert abs(ph.E_Pa.value - E) < 1e-6 * E and abs(ph.volume_ratio - 0.6) < 1e-12
     assert ph.nu.value == 0.30 and ph.tissue_density == 200.0 and ph.gravity["names"] == ("supine", "supine")
-    assert cfg.solver.core == "torch" and cfg.solver.options["device"] == "cpu"
-    assert cfg.solver.options["linear_solver"] == "scipy" and cfg.collapse.sequence_frames == 30
+    assert cfg.solver.core == "torch" and cfg.solver.options["device"] is None          # the standard: automatic
+    assert cfg.solver.options["linear_solver"] is None and cfg.collapse.sequence_frames == 30
     assert cfg.hilum.lung == cfg.inflated and cfg.source is None and cfg.raw["patient"] == "karl04"
     b = ph.barrier
     assert b["source"] == "ct" and b["onset"] == 0.03 and abs(b["phi"] - 180.0 / 1050) < 1e-12
-    return "E %.0f Pa at 40 %%, hilum on the inflated lung, barrier phi %.3f onset 0.03, torch cpu + SuperLU" % (
+    return "E %.0f Pa at 40 %%, hilum on the inflated lung, barrier phi %.3f onset 0.03, torch, device and solver automatic" % (
         E, b["phi"])
 
 

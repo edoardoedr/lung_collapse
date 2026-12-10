@@ -582,9 +582,12 @@ class PipelineConfig:
                 raise ValueError("structures with a material of their own (a material per tetrahedron) need the "
                                  "torch core, not '%s'" % (core or self.solver.core))
             from .fem.structures import solver_materials
-            # the meshes are ~20x larger: SuperLU's factorisation is most of a solve (analysis/results.md 5n)
-            o.setdefault("linear_ordering", "symmetric")
+            # the meshes are ~20x larger: the factorisation is most of a solve (analysis/results.md 5n). The
+            # symmetric SuperLU ordering is now linear_solver "superlu_sym", picked by the standard on a CPU
+            # without Pardiso / UMFPACK (fem/solvers/device.py). Modified Newton as measured on this branch
+            # (no cap on the reuses; main's default cap 4: to compare on the tree meshes, NEXT.md)
             o.setdefault("newton_reuse", ACCURATE_NEWTON_REUSE)
+            o.setdefault("newton_reuse_max", 0)
             o["structure_materials"] = solver_materials(self)
         return o
 

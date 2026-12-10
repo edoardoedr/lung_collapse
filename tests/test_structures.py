@@ -175,7 +175,7 @@ def test_material_groups():
 
 
 def test_linear_orderings():
-    """SuperLU with the symmetric ordering and the factorisation kept give the default's solution."""
+    """SuperLU in symmetric mode (superlu_sym) and the factorisation kept give plain SuperLU's solution."""
     import scipy.sparse as sp
     from eurelaps_lung.fem.solvers.nodal import LinearSolver
     rng = np.random.default_rng(0)
@@ -184,14 +184,14 @@ def test_linear_orderings():
     A = (A + A.T + sp.eye(n) * 10.0 + sp.random(n, n, density=0.002, random_state=2) * 0.1).tocsr()
     b = rng.normal(size=(n, 2))
     x0 = LinearSolver("scipy", False).solve(A, b)
-    solve = LinearSolver("scipy", False, "symmetric").factorize(A)
+    solve = LinearSolver("superlu_sym", False).factorize(A)
     assert np.allclose(solve(b), x0, rtol=1e-10, atol=1e-12) and np.allclose(solve(b[:, 0]), x0[:, 0], rtol=1e-10)
     try:
-        LinearSolver("scipy", False, "metis")
-        raise AssertionError("unknown ordering accepted")
+        LinearSolver("metis", False)
+        raise AssertionError("unknown linear solver accepted")
     except ValueError:
         pass
-    return "symmetric ordering = colamd to 1e-10, factorisation reused for two right-hand sides"
+    return "superlu_sym = scipy to 1e-10, factorisation reused for two right-hand sides"
 
 
 if __name__ == "__main__":
