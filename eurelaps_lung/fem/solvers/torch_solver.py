@@ -14,6 +14,10 @@ Warp core); options documented there, plus
   structure_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
                    problem.tet_label (structures with a material of their own, fem/structures.py) take that material, E_ratio times
                    stiffer than the parenchyma (E = 1) and with a fixed nu; the others are parenchyma
+  device_tangent   True (default): on cuda in float64 with cuDSS, the tangent is assembled and solved on
+                   the GPU (DeviceTangent: one cuDSS analysis per run) and the barrier computed there;
+                   False: the host path (element blocks copied to the host, scipy CSR, the barrier in
+                   numpy, a new cuDSS analysis per solve), as before 2026-12-10. Same results to rounding
 
 TorchFEM is the assembly alone, on any device and dtype and differentiable with respect to U:
 e.g. the residual of a GNN prediction as a physics loss (no linear solve, float32 / mps fine).
@@ -21,6 +25,7 @@ e.g. the residual of a GNN prediction as a physics loss (no linear solve, float3
 
 import functools
 import logging
+import time
 
 import numpy as np
 import torch
@@ -172,6 +177,30 @@ class TorchFEM:
         C = self._per_group(1, F, self.tensor(nu))
         return self.V[:, None, None, None, None] * torch.einsum("eijkl,eaj,ebl->eabik", C, self.G, self.G)
 
+    def barrier(self, F, J, phi, kappa, onset, compute_K, tets=None):
+        """nodal.barrier_active on the device (same closed form): nodal forces (N, 3) or None, the
+        active tets (A,), their tangent blocks (A, 4, 4, 3, 3) or None. tets: the tets it acts on
+        (indices; None = all). J > phi is checked by the caller."""
+        s = (phi + onset - J).clamp(min=0.0)
+        act = torch.nonzero(s > 0.0).squeeze(1) if tets is None else tets[s[tets] > 0.0]
+        if act.numel() == 0:
+            return None, act, None
+        H = torch.linalg.inv(F[act]).transpose(1, 2)
+        h = torch.einsum("eij,eaj->eai", H, self.G[act])                  # (A, 4, 3)
+        w = self.V[act] * kappa
+        Ja, sa = J[act], s[act]
+        da = Ja - phi
+        b1 = -3.0 * sa ** 2 / da - sa ** 3 / da ** 2
+        f = self._scatter(self.T[act], (w * b1 * Ja)[:, None, None] * h)
+        K = None
+        if compute_K:
+            b2 = 6.0 * sa / da + 6.0 * sa ** 2 / da ** 2 + 2.0 * sa ** 3 / da ** 3
+            c1 = w * (b2 * Ja ** 2 + b1 * Ja)
+            c2 = w * b1 * Ja
+            K = (c1[:, None, None, None, None] * torch.einsum("eai,ebk->eabik", h, h)
+                 - c2[:, None, None, None, None] * torch.einsum("ebi,eak->eabik", h, h))
+        return f, act, K
+
     def pressure_blocks(self, U, fq):
         """(F, 3, 3, 3, 3): d(force on node r)/d(x of node s), the same for the three r."""
         x = (self.X + U)[self.faces]
@@ -181,9 +210,135 @@ class TorchFEM:
         return S[:, None].expand(-1, 3, -1, -1, -1)
 
 
+class DeviceTangent:
+    """The free-dof tangent kept on the GPU (torch core, cuda, float64, cuDSS), what the Newton gets
+    as A instead of a scipy matrix: its CSR values are assembled there from the element blocks (the
+    sparsity and the places of the block entries, NodalSolver.pos, are sent once) and it is solved
+    there by cuDSS (nvmath). The sparsity never changes, so one cuDSS analysis (reordering, symbolic
+    factorisation) serves the whole run; a factorisation is redone only when the values changed
+    (`version`), so newton_reuse keeps it. Only the residual, the right-hand sides and the solution
+    cross to the host (before: the element blocks, ~0.5 GB per assembly at 450 k tets, and a new
+    cuDSS analysis at every solve).
+
+    A solve on the kept analysis is checked (|A x - b| / |b| < CHECK); if it fails, or nvmath refuses
+    the reuse, it is redone by a one-shot cuDSS solve (analysis + factorisation, as before; counted in
+    linear_fallbacks) and the run continues one-shot. Many right-hand sides (the fit Jacobian): one-shot."""
+
+    CHECK = 1e-8
+
+    def __init__(self, solver, device):
+        import warnings
+        s = solver
+        self.lin, self.device = s.lin, device
+        self.nfree, self.nnz, self.shape = s.nfree, s.nnz, (s.nfree, s.nfree)
+        self.indices, self.indptr = s.indices, s.indptr
+        idx = torch.int32 if s.nnz < 2 ** 31 - 1 else torch.int64
+        self.pos_t = torch.as_tensor(s.pos[:s.n_tet_vals], dtype=idx, device=device)
+        self.pos_f = torch.as_tensor(s.pos[s.n_tet_vals:], dtype=idx, device=device)
+        self.buf = torch.zeros(s.nnz + 1, dtype=torch.float64, device=device)      # last slot: fixed dofs
+        self.values = torch.zeros(s.nnz, dtype=torch.float64, device=device)
+        crow = torch.as_tensor(s.indptr, dtype=torch.int32, device=device)
+        col = torch.as_tensor(s.indices, dtype=torch.int32, device=device)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")                     # "sparse CSR support is in beta"
+            self.A = torch.sparse_csr_tensor(crow, col, self.values, size=self.shape, check_invariants=False)
+        self.row = torch.repeat_interleave(torch.arange(s.nfree, device=device), crow[1:].long() - crow[:-1].long())
+        self.col = col.long()
+        self.version, self._factored, self._solver, self._b = 0, -1, None, None
+        self.reuse = True                                       # False after a failed reuse: one-shot
+
+    def _sync(self):
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+
+    def assemble(self, Kb, Fb):
+        """Values from the element blocks Kb (E, 4, 4, 3, 3) and Fb (F, 3, 3, 3, 3) (device tensors)."""
+        self.buf.zero_()
+        self.buf.index_add_(0, self.pos_t, Kb.reshape(-1))
+        if Fb is not None:
+            self.buf.index_add_(0, self.pos_f, Fb.reshape(-1))
+        self.values.copy_(self.buf[:self.nnz])
+        self.version += 1
+        return self
+
+    def add(self, pos, vals):
+        """values[pos] += vals (pos into the CSR values, numpy or tensor; repeated places add up)."""
+        p = torch.as_tensor(np.asarray(pos), dtype=torch.int64, device=self.device)
+        v = vals.reshape(-1).to(torch.float64) if isinstance(vals, torch.Tensor) else \
+            torch.as_tensor(np.asarray(vals, dtype=np.float64).ravel(), device=self.device)
+        self.values.index_add_(0, p, v)
+        self.version += 1
+
+    def to_scipy(self):
+        import scipy.sparse as sp
+        return sp.csr_matrix((self.values.cpu().numpy(), self.indices, self.indptr), shape=self.shape)
+
+    def _rhs(self, B):
+        B = np.asarray(B, dtype=np.float64)
+        if B.ndim == 1:
+            return torch.as_tensor(B, device=self.device)
+        bt = torch.as_tensor(np.ascontiguousarray(B.T), device=self.device)   # column-major (n, k) for cuDSS
+        return bt.T
+
+    def solve(self, B):
+        """A^-1 B (vector or matrix), numpy in and out."""
+        b = self._rhs(B)
+        if b.ndim == 1 and self.reuse:
+            try:
+                x = self._kept(b)
+                r = torch.zeros_like(b).index_add_(0, self.row, self.values * x[self.col]) - b
+                rel = float(torch.linalg.norm(r) / max(float(torch.linalg.norm(b)), 1e-300))
+                if np.isfinite(rel) and rel < self.CHECK:
+                    return x.cpu().numpy()
+                log.warning("cuDSS with the kept analysis: residual %.1e > %.0e: one-shot solves from now on",
+                            rel, self.CHECK)
+            except Exception as e:                              # noqa: BLE001
+                log.warning("cuDSS analysis reuse failed (%s: %s): one-shot solves from now on", type(e).__name__, e)
+            self.reuse = False
+            self.lin.fallbacks += 1
+            self.free()
+        return self._once(b)
+
+    def _kept(self, b):
+        from nvmath.sparse.advanced import DirectSolver
+        if self._solver is None:
+            self._b = b.clone()
+            self._solver = DirectSolver(self.A, self._b)
+            self._solver.plan()                                  # once: the sparsity is fixed
+            self._factored = -1
+        else:
+            self._b.copy_(b)
+            self._solver.reset_operands(b=self._b)
+        if self._factored != self.version:
+            self._solver.reset_operands(a=self.A)               # same sparsity, new values: analysis kept
+            self._solver.factorize()
+            self._factored = self.version
+        return self._solver.solve()
+
+    def _once(self, b):
+        from nvmath.sparse.advanced import DirectSolver
+        with DirectSolver(self.A, b) as s:
+            s.plan()
+            s.factorize()
+            x = s.solve()
+            return x.cpu().numpy()
+
+    def free(self):
+        if self._solver is not None:
+            try:
+                self._solver.free()
+            except Exception:                                   # noqa: BLE001
+                pass
+        self._solver, self._b, self._factored = None, None, -1
+
+    def __del__(self):
+        self.free()
+
+
 class TorchSolver(NodalSolver):
     name = "torch"
-    extra_defaults = {"device": None, "dtype": None, "material": "neo_hookean", "material_params": {}, "structure_materials": {}}
+    extra_defaults = {"device": None, "dtype": None, "material": "neo_hookean", "material_params": {},
+                      "structure_materials": {}, "device_tangent": True}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
@@ -213,7 +368,16 @@ class TorchSolver(NodalSolver):
             self.tActive = fe.tensor(~self.clamped)
             self.tArea0 = fe.tensor(self.area0)
             self.tQB, self.tQW = fe.tensor(self.qb), fe.tensor(self.qw)
-        self._log_setup(fe.device, ", %s, material %s %s%s" % (o["dtype"], o["material"], o["material_params"] or "", extra))
+        # tangent, barrier and linear solve on the GPU (cuda, float64, cuDSS); else the host path
+        # (blocks copied to the host, scipy CSR, the barrier in numpy: nodal.py)
+        self.tangent = None
+        if o["device_tangent"] and fe.device.type == "cuda" and dtype == torch.float64 and self.lin.backend == "cudss":
+            self.tangent = DeviceTangent(self, fe.device)
+            self.core_barrier = self.barrier is not None
+            self.tBarrierTets = None if self.barrier_tets is None else \
+                torch.as_tensor(self.barrier_tets, dtype=torch.int64, device=fe.device)   # the parenchyma only
+        self._log_setup(fe.device, ", %s, material %s %s%s%s" % (o["dtype"], o["material"], o["material_params"] or "", extra,
+                                                                ", tangent on the GPU" if self.tangent else ""))
 
     def _wall(self, U, compute_K):
         """c (pos(g)^2 - pos(g-e)^2) wallN.du on the reference faces (wall_quadrature), wallN / wallG
@@ -251,10 +415,30 @@ class TorchSolver(NodalSolver):
             f = f + fw
             if compute_K:
                 Fb = Fb + Fw
+        act = Kbar = None
+        if self.core_barrier:                                    # the barrier on the device (else nodal.py)
+            phi, kappa, onset = self.barrier
+            bt = self.tBarrierTets
+            if not bool(((J if bt is None else J[bt]) > phi).all()):
+                return None, None                                # rejected like an inverted tet
+            fbar, act, Kbar = fe.barrier(F, J, phi, kappa, onset, compute_K, bt)
+            if fbar is not None:
+                f = f + fbar
         R = _host(f.reshape(-1))
         if not np.all(np.isfinite(R)):
             return None, None
-        A = self._csr(_host(fe.elastic_blocks(F, self.nu)), _host(Fb)) if compute_K else None
+        if not compute_K:
+            return R, None
+        Kb = fe.elastic_blocks(F, self.nu)
+        if Kbar is not None:
+            Kb.index_add_(0, act, Kbar)
+        if self.tangent is None:
+            return R, self._csr(_host(Kb), _host(Fb))
+        self.tangent._sync()                                     # csr_s: the CSR values alone
+        t0 = time.time()
+        A = self.tangent.assemble(Kb, Fb)
+        self.tangent._sync()
+        self.times["csr_s"] += time.time() - t0
         return R, A
 
     def _dfint_dnu(self, U):

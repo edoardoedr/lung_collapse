@@ -41,7 +41,9 @@ options: the GetFEMSolver ones (order must be 1), plus
                  kappa <J_on - J>+^3 / (J - phi), J_on = phi + onset (E = 1): zero above J_on
                  (the material's own response), C2 there, unbounded at phi. Added here, after the
                  core's assembly, so every core and material gets it (force and tangent analytic:
-                 barrier_terms); a Newton trial with J <= phi in a tet is rejected as an inverted one
+                 barrier_active, on the active tets only, its blocks added into the core's tangent);
+                 the torch core with its tangent on the GPU adds the same terms itself (core_barrier).
+                 A Newton trial with J <= phi in a tet is rejected as an inverted one
 
 Body force (set_body): a constant force per unit reference volume, direction d, magnitude `body`
 passed to solve() (relative to E, per mm): R -= body * d * V_t / 4 on the nodes of every tet. It
@@ -102,30 +104,43 @@ def barrier_terms(F, G, V, phi, kappa, onset, compute_K):
         b'  = -3 s^2 / d - s^3 / d^2,      b'' = 6 s / d + 6 s^2 / d^2 + 2 s^3 / d^3
     so with h_a = H grad N_a: f_a = V kappa b' J h_a and
     K[a, b] = V kappa [(b'' J^2 + b' J) h_a h_b^T - b' J h_b h_a^T]."""
+    J, e, act, fa, Ka = barrier_active(F, G, V, phi, kappa, onset, compute_K)
+    if e is None:
+        return J, None, None, None
+    f = np.zeros(G.shape)
+    f[act] = fa
+    K = None
+    if compute_K:
+        K = np.zeros((len(J), 4, 4, 3, 3))
+        K[act] = Ka
+    return J, e, f, K
+
+
+def barrier_active(F, G, V, phi, kappa, onset, compute_K):
+    """barrier_terms on the active tets only (J < J_on), what the assembly uses: (J, energy (E,),
+    indices of the active tets (A,), their nodal forces (A, 4, 3), their tangent blocks (A, 4, 4, 3, 3)
+    or None); energy None when J <= phi in a tet."""
     J = np.linalg.det(F)
     if not np.all(J > phi):
-        return J, None, None, None
+        return J, None, None, None, None
     s = np.maximum(phi + onset - J, 0.0)
     d = J - phi
     e = kappa * s ** 3 / d
-    b1 = -3.0 * s ** 2 / d - s ** 3 / d ** 2
-    act = s > 0.0
-    f = np.zeros(G.shape)
-    K = np.zeros((len(J), 4, 4, 3, 3)) if compute_K else None
-    if act.any():
-        H = np.linalg.inv(F[act]).transpose(0, 2, 1)
-        h = np.einsum("eij,eaj->eai", H, G[act])                # (A, 4, 3)
-        w = V[act] * kappa
-        Ja, b1a = J[act], b1[act]
-        f[act] = (w * b1a * Ja)[:, None, None] * h
-        if compute_K:
-            sa, da = s[act], d[act]
-            b2 = 6.0 * sa / da + 6.0 * sa ** 2 / da ** 2 + 2.0 * sa ** 3 / da ** 3
-            c1 = w * (b2 * Ja ** 2 + b1a * Ja)
-            c2 = w * b1a * Ja
-            K[act] = (c1[:, None, None, None, None] * np.einsum("eai,ebk->eabik", h, h)
-                      - c2[:, None, None, None, None] * np.einsum("ebi,eak->eabik", h, h))
-    return J, e, f, K
+    act = np.flatnonzero(s > 0.0)
+    H = np.linalg.inv(F[act]).transpose(0, 2, 1)
+    h = np.einsum("eij,eaj->eai", H, G[act])                    # (A, 4, 3)
+    w = V[act] * kappa
+    Ja, sa, da = J[act], s[act], d[act]
+    b1 = -3.0 * sa ** 2 / da - sa ** 3 / da ** 2
+    f = (w * b1 * Ja)[:, None, None] * h
+    K = None
+    if compute_K:
+        b2 = 6.0 * sa / da + 6.0 * sa ** 2 / da ** 2 + 2.0 * sa ** 3 / da ** 3
+        c1 = w * (b2 * Ja ** 2 + b1 * Ja)
+        c2 = w * b1 * Ja
+        K = (c1[:, None, None, None, None] * np.einsum("eai,ebk->eabik", h, h)
+             - c2[:, None, None, None, None] * np.einsum("ebi,eak->eabik", h, h))
+    return J, e, act, f, K
 
 
 # vertex rule (GetFEM IM_NC(2,1)): the wall force of a node depends on its own gap only
@@ -137,13 +152,18 @@ LS_MAX_RATIO, LS_MIN_ALPHA, LS_MULT = 1.5, 1e-3, 0.6
 
 
 class LinearSolver:
-    """Sparse direct solve A X = B (B: vector or matrix), A in CSR, on the host (numpy in and out)."""
+    """Sparse direct solve A X = B (B: vector or matrix), numpy in and out. A is a scipy CSR matrix on
+    the host, or a tangent kept on the GPU by the core (torch_solver.DeviceTangent: it solves itself
+    with cuDSS, the factorisation kept while its values do not change)."""
 
     def __init__(self, backend, cuda):
         self.backend = resolve_linear(backend, cuda)     # the rules: device.py
-        self.fallbacks = 0                              # superlu_sym factorisations redone by scipy
+        self.fallbacks = 0                              # superlu_sym factorisations redone by scipy;
+        #                                                 DeviceTangent: solves redone by a one-shot cuDSS
 
     def solve(self, A, B):
+        if not sp.issparse(A):
+            return A.solve(B)
         if self.backend in ("cudss", "pardiso"):
             return self._solve_once(A, B)
         return self.factorize(A)(B)
@@ -151,7 +171,10 @@ class LinearSolver:
     def factorize(self, A):
         """A function B -> A^-1 B (vector or matrix) that keeps the factorisation (newton_reuse).
         superlu_sym / scipy: SuperLU's factor; umfpack: UMFPACK's for one right-hand side, SuperLU
-        (symmetric mode, made on first use) for many; cudss / pardiso: solved anew at each call."""
+        (symmetric mode, made on first use) for many; cudss / pardiso on the host: solved anew at each
+        call; a DeviceTangent: its own (refactorised only when its values changed)."""
+        if not sp.issparse(A):
+            return A.solve
         if self.backend in ("cudss", "pardiso"):
             return lambda B: self._solve_once(A, B)
         A = A.tocsc()
@@ -202,6 +225,7 @@ class NodalSolver(ForwardSolver):
     supports_wall = True
     supports_body = True
     extra_defaults = {}
+    core_barrier = False        # True: the core's _assemble adds the barrier itself (torch on the GPU)
 
     @classmethod
     def accepted_options(cls):
@@ -323,6 +347,7 @@ class NodalSolver(ForwardSolver):
             base = fr[self.field_free]
             self.field_rows = (base[:, None, None] + np.arange(3)[None, :, None] + np.zeros((1, 1, 3), np.int64)).ravel()
             self.field_cols = (base[:, None, None] + np.arange(3)[None, None, :] + np.zeros((1, 3, 1), np.int64)).ravel()
+            self.field_pos = self._csr_pos(self.field_rows, self.field_cols)   # node diagonal blocks: in the sparsity
 
         self.labels, self.K = None, 0
         self.fq = np.zeros(len(faces))
@@ -368,23 +393,47 @@ class NodalSolver(ForwardSolver):
         rf = np.broadcast_to(3 * Fc[:, r3.ravel()][:, :, None, None] + ii[None, None], (len(Fc), 9, 3, 3)).ravel()
         cf = np.broadcast_to(3 * Fc[:, c3.ravel()][:, :, None, None] + jj[None, None], (len(Fc), 9, 3, 3)).ravel()
         fr, fc = self.dof2free[np.r_[re, rf]], self.dof2free[np.r_[ce, cf]]
-        self.keep = (fr >= 0) & (fc >= 0)
-        uniq, inv = np.unique(fr[self.keep] * self.nfree + fc[self.keep], return_inverse=True)
-        self.inv = inv.ravel()
+        keep = (fr >= 0) & (fc >= 0)
+        uniq, inv = np.unique(fr[keep] * self.nfree + fc[keep], return_inverse=True)
+        self.nnz = len(uniq)
+        # pos[k] = place in the CSR values of the k-th element-block entry (Kb then Fb, flattened),
+        # nnz for the entries of fixed dofs (summed into a slot that is dropped)
+        self.pos = np.full(len(keep), self.nnz, np.int64)
+        self.pos[keep] = inv.ravel()
+        self.n_tet_vals = 144 * len(T)
         self.indices = (uniq % self.nfree).astype(np.int64)
         self.indptr = np.r_[0, np.cumsum(np.bincount(uniq // self.nfree, minlength=self.nfree))].astype(np.int64)
-        self.nnz = len(uniq)
+
+    def _csr_pos(self, rows, cols):
+        """Places in the CSR values of the free-dof entries (rows, cols) (all in the sparsity)."""
+        nnz_rows = np.repeat(np.arange(self.nfree, dtype=np.int64), np.diff(self.indptr))
+        keys = nnz_rows * self.nfree + self.indices             # sorted: rows ascending, columns sorted
+        want = np.asarray(rows, np.int64) * self.nfree + np.asarray(cols, np.int64)
+        p = np.searchsorted(keys, want)
+        if np.any(p >= self.nnz) or np.any(keys[np.minimum(p, self.nnz - 1)] != want):
+            raise RuntimeError("%s: tangent entries outside the sparsity" % self.name)
+        return p
 
     def _csr(self, Kb, Fb):
         """Free-dof tangent from the element blocks: Kb (n_tets, 4, 4, 3, 3) with
         Kb[t, a, b, i, j] = dR[node a, i] / dU[node b, j], and Fb (n_faces, 3, 3, 3, 3) the same
         for the face nodes (pressure + wall). Flattened arrays in this order are accepted too."""
         t0 = time.time()
-        vals = np.r_[np.asarray(Kb).ravel(), np.asarray(Fb).ravel()][self.keep]
-        A = sp.csr_matrix((np.bincount(self.inv, weights=vals, minlength=self.nnz), self.indices, self.indptr),
-                          shape=(self.nfree, self.nfree))
+        vals = np.r_[np.asarray(Kb).ravel(), np.asarray(Fb).ravel()]
+        A = sp.csr_matrix((np.bincount(self.pos, weights=vals, minlength=self.nnz + 1)[:self.nnz], self.indices,
+                           self.indptr), shape=(self.nfree, self.nfree))
         self.times["csr_s"] += time.time() - t0
         return A
+
+    def _add_tet_blocks(self, A, tets, Kb):
+        """A += the tangent blocks Kb (n, 4, 4, 3, 3) of the tets `tets` (indices), in place."""
+        t0 = time.time()
+        pos = self.pos[:self.n_tet_vals].reshape(-1, 144)[tets].ravel()
+        if sp.issparse(A):
+            A.data += np.bincount(pos, weights=np.asarray(Kb).ravel(), minlength=self.nnz + 1)[:self.nnz]
+        else:
+            A.add(pos, Kb)
+        self.times["csr_s"] += time.time() - t0
 
     # ---- what a core implements ----
     def _assemble(self, U, compute_K, pressure=True, wall=True):
@@ -548,15 +597,17 @@ class NodalSolver(ForwardSolver):
             R, A = self._assemble(U, compute_K, wall=self.field is None)
             tm["core_s"] += time.time() - t1 - (tm["csr_s"] - c1)
             t1, c1 = time.time(), tm["csr_s"]
-            if self.barrier is not None and R is not None:
-                _, e, fb, Kb = self._barrier(U, compute_K)
-                if fb is None:
+            if self.barrier is not None and R is not None and not self.core_barrier:
+                _, e, act, fb, Kb = self._barrier(U, compute_K)
+                if e is None:
                     tm["barrier_s"] += time.time() - t1
                     return None, None                            # J <= phi: rejected like an inverted tet
                 R = R.copy()
-                np.add.at(R.reshape(-1, 3), self.tets.ravel(), fb.reshape(-1, 3))
-                if A is not None and Kb is not None and np.any(Kb):
-                    A = (A + self._csr(Kb, np.zeros((len(self.faces), 3, 3, 3, 3)))).tocsr()
+                R2, idx = R.reshape(-1, 3), self.tets[act].ravel()
+                for k in range(3):
+                    R2[:, k] += np.bincount(idx, weights=fb[..., k].ravel(), minlength=self.nn)
+                if A is not None and len(act):
+                    self._add_tet_blocks(A, act, Kb)             # into the core's tangent, in place
             tm["barrier_s"] += time.time() - t1 - (tm["csr_s"] - c1)
             if self.body != 0.0 and R is not None:
                 R = R - self.body * self.body_vec
@@ -565,9 +616,11 @@ class NodalSolver(ForwardSolver):
                 f, H = self._field_wall(U, compute_K)
                 R = R.copy()
                 R[self.surf_rows] += f.ravel()
-                if A is not None:
-                    A = (A + sp.csr_matrix((H[self.field_free].ravel(), (self.field_rows, self.field_cols)),
-                                           shape=A.shape)).tocsr()
+                if A is not None:                                # node diagonal blocks, in place
+                    if sp.issparse(A):
+                        A.data[self.field_pos] += H[self.field_free].ravel()
+                    else:
+                        A.add(self.field_pos, H[self.field_free])
                 tm["wall_field_s"] += time.time() - t1
             return R, A
         finally:
@@ -575,25 +628,18 @@ class NodalSolver(ForwardSolver):
             self.times["assemblies"] += 1
 
     def _barrier(self, U, compute_K):
-        """barrier_terms at the state U (self.barrier set)."""
+        """barrier_active at the state U (self.barrier set): J, energy, active tets, their forces and blocks."""
         phi, kappa, onset = self.barrier
         F = np.eye(3) + np.einsum("eai,eaj->eij", U.reshape(-1, 3)[self.tets], self.Gr)
         if self.barrier_tets is None:
-            return barrier_terms(F, self.Gr, self.vol0, phi, kappa, onset, compute_K)
-        b = self.barrier_tets
-        J, e, f, K = barrier_terms(F[b], self.Gr[b], self.vol0[b], phi, kappa, onset, compute_K)
-        if f is None:
-            return J, None, None, None
-        E = len(self.tets)
-        fa = np.zeros((E, 4, 3))
-        fa[b] = f
-        Ka = None
-        if K is not None:
-            Ka = np.zeros((E, 4, 4, 3, 3))
-            Ka[b] = K
-        ea = np.zeros(E)
+            return barrier_active(F, self.Gr, self.vol0, phi, kappa, onset, compute_K)
+        b = self.barrier_tets                                    # the parenchyma only (model accurate)
+        J, e, act, f, K = barrier_active(F[b], self.Gr[b], self.vol0[b], phi, kappa, onset, compute_K)
+        if e is None:
+            return J, None, None, None, None
+        ea = np.zeros(len(self.tets))
         ea[b] = e
-        return J, ea, fa, Ka
+        return J, ea, b[act], f, K
 
     def barrier_report(self, U=None):
         """Volume ratio of the tets at U (default: the last converged state) against the barrier:
