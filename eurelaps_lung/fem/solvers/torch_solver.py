@@ -4,14 +4,11 @@ automatic differentiation (torch.func), so a new material needs no derivation.
 
 Residual, Newton, load path, wall rounds, linear solvers and Jacobian: nodal.py (shared with the
 Warp core); options documented there, plus
-  device           "cpu" | "cuda" | "cuda:N" | "mps" | None (= cuda if available, else mps with
-                   dtype float32 if available, else cpu). "mps" (Apple GPU) needs dtype float32
-  dtype            "float64" (default) | "float32": precision of the assembly only. Newton, the
-                   wall field, the barrier, the body force and the sparse direct solve stay float64
-                   on the host (mixed precision: the tangent and the residual are rounded to float32,
-                   then accumulated in float64). The residual then has a rounding floor far above
-                   the default newton_tol 1e-7 (|R|_1 summed over all dofs): raise newton_tol
-                   (scripts/compare_precision.py measures the floor and the error against float64)
+  device           None (the standard) | "cpu" | "cuda" | "cuda:N" | "mps" (Apple GPU, float32)
+  dtype            None (the standard) | "float64" | "float32": precision of the assembly only; Newton,
+                   the wall field, the barrier, the body force and the sparse solve stay float64 on
+                   the host (mixed precision). The choice of both, and the newton_tol floor of a
+                   float32 assembly: device.py (resolve_torch)
   material         name in materials.MATERIALS (default "neo_hookean" = GetFEM / Warp)
   material_params  dict of the material's fixed parameters (e.g. {"c01_fraction": 0.3})
 
@@ -27,23 +24,13 @@ import torch
 from torch.func import grad, hessian, jacfwd, jacrev, jvp, vmap
 
 from .materials import MATERIALS, det3
+from .device import resolve_torch
 from .nodal import LinearSolver, NodalSolver
 
 log = logging.getLogger(__name__)
 
 
 DTYPES = {"float64": torch.float64, "float32": torch.float32}
-FLOAT32_TOL_WARN = 1e-6      # newton_tol below this with float32 assembly: warned (not measured yet)
-
-
-def default_device(dtype):
-    """device None: cuda if available, else mps (float32 only) if available, else cpu."""
-    if torch.cuda.is_available():
-        return "cuda"
-    mps = getattr(torch.backends, "mps", None)
-    if dtype == torch.float32 and mps is not None and mps.is_available():
-        return "mps"
-    return "cpu"
 
 
 def _host(t):
@@ -166,24 +153,13 @@ class TorchFEM:
 
 class TorchSolver(NodalSolver):
     name = "torch"
-    extra_defaults = {"device": None, "dtype": "float64", "material": "neo_hookean", "material_params": {}}
+    extra_defaults = {"device": None, "dtype": None, "material": "neo_hookean", "material_params": {}}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
         o = self.options
-        dtype = DTYPES.get(o["dtype"])
-        if dtype is None:
-            raise ValueError("torch solver: dtype must be %s, not %r" % (" or ".join(DTYPES), o["dtype"]))
-        dev = o["device"] or default_device(dtype)
-        kind = torch.device(dev).type
-        if kind not in ("cpu", "cuda", "mps"):
-            raise ValueError("torch solver: device must be cpu, cuda or mps, not '%s'" % dev)
-        if kind == "mps" and dtype != torch.float32:
-            raise ValueError("torch solver: device mps needs dtype float32 (the Apple GPU has no float64)")
-        if dtype != torch.float64 and o["newton_tol"] < FLOAT32_TOL_WARN:
-            log.warning("torch solver: dtype %s with newton_tol %g: the residual's rounding floor is likely "
-                        "higher (fail_maxit); measure it with scripts/compare_precision.py and raise newton_tol",
-                        o["dtype"], o["newton_tol"])
+        dev, o["dtype"], o["newton_tol"] = resolve_torch(o["device"], o["dtype"], o["newton_tol"])   # device.py
+        dtype = DTYPES[o["dtype"]]
         self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
         fe = self.fem

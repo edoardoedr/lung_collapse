@@ -22,7 +22,17 @@ options: the GetFEMSolver ones (order must be 1), plus
                  force law (wall_stiffness, wall_eps), tangent a_i [w' grad phi grad phi^T + w
                  Hess phi] (exact). Contact is part of the one Newton solve: no rounds, no
                  linearisation to keep, and the Jacobian is exact
-  linear_solver  auto | cudss (nvmath-python, CUDA) | pardiso (pypardiso) | scipy (SuperLU); None = auto
+  linear_solver  None (auto) | cudss | pardiso | umfpack | superlu_sym | scipy: the choice and its
+                 rules are in device.py (resolve_linear, LINEAR_ORDER)
+  newton_reuse   0 (default) = a new tangent and factorisation at every Newton iteration (GetFEM's
+                 Newton). r > 0 = modified Newton (Domenico Riggio's branch, 2026-12-09): after a full
+                 step (line search alpha 1) that brings |R|_1 below r x the last, the next iteration
+                 keeps the factorisation and skips the tangent assembly. The residual and the
+                 convergence test are unchanged (same equilibrium; the fit Jacobian assembles a fresh
+                 tangent). Keeps the factor with superlu_sym, scipy, umfpack; cudss and pardiso solve
+                 anew (only the tangent assembly is saved)
+  newton_reuse_max  most consecutive iterations on one factorisation (0 = no limit): with r 0.8 a
+                 run of 20 %-steps would need ~60 iterations for 6 decades (> newton_maxit)
   adaptive_steps false: fixed sub-steps (load_steps ladders); true: load steps halve on failure and
                  double after success (common.adaptive_path), down to min_load_step of the path
   max_solve_s    None, or seconds after which one solve() gives up (counted as failed)
@@ -62,6 +72,7 @@ from ..wall_field import penalty
 from .base import ForwardSolver
 from .common import DEFAULTS as GETFEM_DEFAULTS
 from .common import adaptive_path, ramps, wall_gap_change
+from .device import resolve_linear
 
 log = logging.getLogger(__name__)
 
@@ -78,7 +89,7 @@ class _QuietNvmath(logging.Filter):
 
 logging.getLogger().addFilter(_QuietNvmath())
 
-DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None}
+DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None, "newton_reuse": 0.0, "newton_reuse_max": 4}
 
 
 def barrier_terms(F, G, V, phi, kappa, onset, compute_K):
@@ -129,30 +140,51 @@ class LinearSolver:
     """Sparse direct solve A X = B (B: vector or matrix), A in CSR, on the host (numpy in and out)."""
 
     def __init__(self, backend, cuda):
-        self.backend = backend or "auto"
-        if self.backend == "auto":
-            self.backend = "scipy"
-            try:                                        # not only ImportError: a missing MKL / CUDA
-                import pypardiso  # noqa: F401              # library raises OSError & co. at import
-                self.backend = "pardiso"
-            except Exception:                           # noqa: BLE001
-                pass
-            if cuda:
-                try:
-                    import nvmath  # noqa: F401
-                    self.backend = "cudss"
-                except Exception:                       # noqa: BLE001
-                    pass
-        if self.backend not in ("cudss", "pardiso", "scipy"):
-            raise ValueError("linear_solver must be auto, cudss, pardiso or scipy")
-        if self.backend == "cudss":                     # fail here, not as a Newton failure later
-            if not cuda:
-                raise ValueError("linear_solver cudss needs a CUDA device")
-            import nvmath  # noqa: F401
-        elif self.backend == "pardiso":
-            import pypardiso  # noqa: F401
+        self.backend = resolve_linear(backend, cuda)     # the rules: device.py
+        self.fallbacks = 0                              # superlu_sym factorisations redone by scipy
 
     def solve(self, A, B):
+        if self.backend in ("cudss", "pardiso"):
+            return self._solve_once(A, B)
+        return self.factorize(A)(B)
+
+    def factorize(self, A):
+        """A function B -> A^-1 B (vector or matrix) that keeps the factorisation (newton_reuse).
+        superlu_sym / scipy: SuperLU's factor; umfpack: UMFPACK's for one right-hand side, SuperLU
+        (symmetric mode, made on first use) for many; cudss / pardiso: solved anew at each call."""
+        if self.backend in ("cudss", "pardiso"):
+            return lambda B: self._solve_once(A, B)
+        A = A.tocsc()
+        cache = {}
+
+        def superlu(B):
+            if "lu" not in cache:
+                cache["lu"], cache["sym"] = self._superlu(A, self.backend != "scipy")
+            x = cache["lu"].solve(B)
+            if cache["sym"] and not np.all(np.isfinite(x)):         # symmetric mode broke down
+                self.fallbacks += 1
+                cache["lu"], cache["sym"] = self._superlu(A, False)
+                x = cache["lu"].solve(B)
+            return x
+
+        if self.backend != "umfpack":
+            return superlu
+        import scikits.umfpack as um
+        umf = um.splu(A)                                # one right-hand side at a time: the Jacobian's
+        return lambda B: umf.solve(B) if np.ndim(B) == 1 else superlu(B)   # many go to SuperLU (2.6 vs 0.3 s)
+
+    def _superlu(self, A, symmetric):
+        """(SuperLU factor, symmetric mode used): symmetric mode (superlu_sym), plain if it fails."""
+        from scipy.sparse.linalg import splu
+        if symmetric:
+            try:
+                return splu(A, permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.01,
+                            options=dict(SymmetricMode=True)), True
+            except RuntimeError:                        # singular in symmetric mode
+                self.fallbacks += 1
+        return splu(A), False
+
+    def _solve_once(self, A, B):
         if self.backend == "cudss":
             from nvmath.sparse.advanced import DirectSolver
             with DirectSolver(A.tocsr(), np.asfortranarray(B)) as s:
@@ -160,11 +192,8 @@ class LinearSolver:
                 s.factorize()
                 x = s.solve()
             return np.asarray(x)
-        if self.backend == "pardiso":
-            import pypardiso
-            return pypardiso.spsolve(A.tocsr(), np.ascontiguousarray(B))
-        from scipy.sparse.linalg import splu
-        return splu(A.tocsc()).solve(B)
+        import pypardiso
+        return pypardiso.spsolve(A.tocsr(), np.ascontiguousarray(B))
 
 
 class NodalSolver(ForwardSolver):
@@ -304,7 +333,7 @@ class NodalSolver(ForwardSolver):
         self.nu = 0.3
         self.counts = dict(newton_calls=0, newton_iters=0, wall_updates=0, failed_paths=0, jacobians=0,
                            fail_inverted=0, fail_maxit=0, fail_linear=0, fail_nonfinite=0, fail_time=0,
-                           fail_unsettled=0)
+                           fail_unsettled=0, newton_reused=0)
         self._deadline = np.inf
         self.trace = None                                        # list -> per-iteration Newton records
         # assembly_s = core_s (the core's own assembly: torch / Warp compute + copy to the host) + csr_s
@@ -370,6 +399,23 @@ class NodalSolver(ForwardSolver):
             self.times["linear_s"] += time.time() - t0
             self.times["linear_solves"] += 1
 
+    def _factorize(self, A):
+        """lin.factorize timed as a linear solve (newton_reuse): a function B -> A^-1 B."""
+        t0 = time.time()
+        try:
+            solve = self.lin.factorize(A)
+        finally:
+            self.times["linear_s"] += time.time() - t0
+            self.times["linear_solves"] += 1
+
+        def timed(B):
+            t1 = time.time()
+            try:
+                return np.asarray(solve(B))
+            finally:
+                self.times["linear_s"] += time.time() - t1
+        return timed
+
     # ---- model per clustering level ----
     def set_regions(self, labels, n_regions):
         self.labels = np.asarray(labels)
@@ -431,6 +477,8 @@ class NodalSolver(ForwardSolver):
             return self._fail("inverted")
         res = np.abs(R[f]).sum()
         crit, it = res, 0
+        reuse, cap = float(o["newton_reuse"] or 0.0), int(o["newton_reuse_max"] or 0)
+        lu, n_reused = None, 0                                   # modified Newton (newton_reuse)
         if self.trace is not None:
             self._record(it, U, res, crit, None, 0)
         try:
@@ -443,7 +491,12 @@ class NodalSolver(ForwardSolver):
                 if time.time() > self._deadline:
                     return self._fail("time")
                 try:
-                    dx = self._linsolve(A, -R[f]).ravel()
+                    if reuse:
+                        if lu is None:
+                            lu = self._factorize(A)
+                        dx = lu(-R[f]).ravel()
+                    else:
+                        dx = self._linsolve(A, -R[f]).ravel()
                 except Exception:
                     return self._fail("linear")
                 alpha, n_ls = 1.0, 0
@@ -460,7 +513,12 @@ class NodalSolver(ForwardSolver):
                 if not np.isfinite(rt):
                     return self._fail("inverted" if Rt is None else "nonfinite")
                 U, it = Ut, it + 1
-                R, A = self._assemble_at(U, True)
+                if reuse and conv_alpha == 1.0 and rt < reuse * res and (not cap or n_reused < cap):
+                    R, n_reused = Rt, n_reused + 1                # good full step: keep the factorisation
+                    self.counts["newton_reused"] += 1
+                else:
+                    lu, n_reused = None, 0
+                    R, A = self._assemble_at(U, True)
                 if R is None:
                     return self._fail("inverted")
                 res = np.abs(R[f]).sum()
@@ -694,7 +752,11 @@ class NodalSolver(ForwardSolver):
     def stats(self):
         """Counters, and the time spent in assembly / linear solves (where a run's time goes: the
         assembly is what a GPU or float32 speeds up, the sparse direct solve stays on the host)."""
-        return {**self.counts, **{k: round(v, 3) if isinstance(v, float) else v for k, v in self.times.items()}}
+        out = {**self.counts, **{k: round(v, 3) if isinstance(v, float) else v for k, v in self.times.items()}}
+        lin = getattr(self, "lin", None)
+        if lin is not None:
+            out["linear_fallbacks"] = lin.fallbacks          # superlu_sym redone by plain SuperLU
+        return out
 
     def get_state(self):
         return None if self.U is None else self.U.copy()

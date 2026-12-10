@@ -55,8 +55,8 @@ def run(problem, opts, load, label, jacobian=False):
     solve_s = time.time() - t0
     st = s.stats()
     it = [r for r in s.trace if r["event"] == "iter"]
-    rec = dict(label=label, dtype=opts.get("dtype", "float64"), device=str(s.fem.device),
-               newton_tol=opts["newton_tol"], converged=Us is not None, setup_s=round(setup_s, 2),
+    rec = dict(label=label, dtype=s.options["dtype"], device=str(s.fem.device), linear_solver=s.lin.backend,
+               newton_tol=s.options["newton_tol"],                    # float32: raised to >= 1e-6 by the core converged=Us is not None, setup_s=round(setup_s, 2),
                solve_s=round(solve_s, 2), newton_calls=st["newton_calls"], newton_iters=st["newton_iters"],
                assembly_s=st["assembly_s"], assemblies=st["assemblies"], linear_s=st["linear_s"],
                core_s=st["core_s"], csr_s=st["csr_s"], wall_field_s=st["wall_field_s"], barrier_s=st["barrier_s"],

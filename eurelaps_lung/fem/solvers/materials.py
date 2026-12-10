@@ -13,7 +13,17 @@ under torch.func.vmap (no Python if on tensor values, no .item()); J > 0 is guar
 caller (inverted elements are rejected before W is evaluated).
 
 GetFEM and Warp implement only "neo_hookean" (GetFEM Compressible_Neo_Hookean).
+
+Constants: a Python number must not be added to, subtracted from or multiply a tensor that depends
+on F: write it as a tensor of F's dtype and device (one = ones_like(J): 3 * one, J - one). Under
+forward mode (jacfwd, hessian) torch 2.6-2.15 turns such a number into a float64 tensor: a float32
+tangent comes out float64 (CUDA, CPU), and on the Apple GPU (mps, no float64) the call fails. With
+the constants as tensors float32 stays float32 everywhere, and float64 is unchanged bit for bit
+(the same operations on the same values; checked on the Mac, 2026-12-10). Exponents (J ** (-2/3))
+and the number-only mat_params(nu) are fine.
 """
+
+import torch
 
 from .common import mat_params
 
@@ -28,8 +38,9 @@ def neo_hookean(F, nu):
     """GetFEM Compressible_Neo_Hookean: W = c1 (J^-2/3 I1 - 3) + d1 (J - 1)^2, [c1, d1] = [mu/2, K/2]."""
     c1, d1 = mat_params(nu)
     J = det3(F)
+    one = torch.ones_like(J)
     I1 = (F * F).sum()
-    return c1 * (J ** (-2.0 / 3.0) * I1 - 3.0) + d1 * (J - 1.0) ** 2
+    return c1 * (J ** (-2.0 / 3.0) * I1 - 3.0 * one) + d1 * (J - one) ** 2
 
 
 def mooney_rivlin(F, nu, c01_fraction=0.0):
@@ -39,12 +50,13 @@ def mooney_rivlin(F, nu, c01_fraction=0.0):
     another implementation."""
     c1, d1 = mat_params(nu)
     J = det3(F)
+    one = torch.ones_like(J)
     C = F.T @ F
     I1 = C.diagonal().sum()
-    I2 = 0.5 * (I1 * I1 - (C * C).sum())
+    I2 = (0.5 * one) * (I1 * I1 - (C * C).sum())
     c01 = c01_fraction * c1
-    return ((c1 - c01) * (J ** (-2.0 / 3.0) * I1 - 3.0) + c01 * (J ** (-4.0 / 3.0) * I2 - 3.0)
-            + d1 * (J - 1.0) ** 2)
+    return ((c1 - c01) * (J ** (-2.0 / 3.0) * I1 - 3.0 * one) + c01 * (J ** (-4.0 / 3.0) * I2 - 3.0 * one)
+            + d1 * (J - one) ** 2)
 
 
 MATERIALS = {
