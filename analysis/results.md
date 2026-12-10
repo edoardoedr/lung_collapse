@@ -784,6 +784,52 @@ Before a campaign v4 on finer meshes (the base of model accurate). Each case reb
 - No failed solve in 22 fits. Chosen for campaign v4: 3.5 mm (user, 2026-12-10).
 - **The 10 mm runs are a regression check of the current main on the GPU:** rebuilt from scratch (ct, ACVD, hilum, Netgen, fit) they reproduce the v3 `fitE_on003` fits: E within 3e-11 Pa (patient_2 6e-8 Pa), q0, ASSD and the number of solves equal.
 
+### 7l. The GPU path of the torch core (`solver.device_tangent`, server GPU, 2026-12-10, `mesh_pilot/<p>_h<maxh>`, runs `fitE_gpu2` vs the pilot's `fitE`)
+
+The same fits as 7k (same setups, `fitE` of q0 + E), rerun with the tangent on the GPU (`DeviceTangent`: CSR values assembled there, barrier there, one cuDSS analysis per run, factorisation kept while the values do not change) against the pilot runs (host path: element blocks to the host, numpy barrier and `_csr`, a new cuDSS analysis per solve). `scripts/compare_runs.py --tol 1e-6`.
+
+- **Same results:** E, q0, ASSD, the state and the volumes equal within 1e-6 on all 7 pairs (10 mm: karl01, karl04, karl08, karl17, patient_2; 3.5 mm: karl04, patient_2). Only times and the Newton path differ (karl04 / karl17 at 10 mm ±2 iterations; patient_2 at 10 mm one more `fail_maxit` recovered by the sub-steps, +68 iterations, the same end point): the kept analysis rounds differently.
+- **Mean time per solve [s]** (pilot → GPU path):
+
+| patient | 10 mm | 3.5 mm |
+|---|---|---|
+| karl01 | 1.17 → 0.66 | – |
+| karl04 | 1.45 → 0.67 | 18.4 → 3.5 (5.3×) |
+| karl08 | 1.08 → 0.53 | – |
+| karl17 | 1.62 → 0.83 | – |
+| patient_2 | 2.74 → 1.61 | 208 → 27.6 (7.5×) |
+
+- **Where the time goes now** (3.5 mm, whole fit): karl04 linear 53.5 s over 158 solves (0.34 s each), assembly 16.1 s (torch core 14.3, CSR values 0.4, barrier inside the core); patient_2 linear 224 s over 469 solves (0.48 s each), assembly 65.6 s (core 59.4, CSR 1.7). The barrier and `_csr` (7k: as much as the core at 450 k tets) are gone from the budget; the linear solve is ~3/4 of the time, then the core (`torch.func` tangent).
+- **First server run** (`fitE_gpu`): every run fell back to one-shot solves at the first refactorisation: nvmath's `reset_operands(a=...)` drops the plan ("Factorization cannot be performed before plan() has been called"). Fixed (commit 54e40e4): the operands are on the GPU and nvmath works on them in place, so new values and right-hand sides are seen without `reset_operands`; the residual check (now the normwise backward error |Ax − b|∞ / (‖A‖∞‖x‖∞ + ‖b‖∞) < 1e-10) would catch a stale factorisation. No fallback in `fitE_gpu2`.
+
+### 7m. Campaign v4: the v3 model on the 3.5 mm volume mesh (server, 2026-12-10, `FEM_v4_{HD,CZ}`, `fitE_v4` / `loo_v4`, `calibration/E_v4.json`)
+
+Everything rebuilt by the pipeline (`ct` → `fem_setup`, `JOBS=4`, 7 min), Netgen maxh 3.5 mm: 66 k (karl01, karl18) to 267 k tets (patient_2; karl02 235 k, patient_10 206 k, karl04 185 k); the pilot patients have the same meshes as in 7k, tet for tet. Same model as v3 `fitE_on003` (inflated hilum, barrier onset 0.03, ν 0.30), GPU path (7l), `main_calibrate.py --fit E --jobs 4`. Fitted E per patient [Pa], v3 → v4 (`analysis/runs_v4.csv`, the `summarize_runs.py` table of `fitE_v4` / `loo_v4`; its 16-run medians, bound patients included: fit ASSD 6.41, leave-one-out 7.75 mm):
+
+| | karl01 | karl02 | karl04 | karl06 | karl08 | karl17 | karl19 | karl20 | karl24 | patient_1 | patient_10 | patient_2 | patient_3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| collapse % | 25.5 | 52.8 | 51.4 | 23.1 | 28.2 | 24.0 | 65.3 | 58.3 | 24.5 | 58.7 | 47.1 | 86.3 | 36.8 |
+| v3 (10 mm) | 1273 | 956 | 534 | 1714 | 2142 | 643 | 432 | 507 | 3030 | 646 | 532 | 241 | 1301 |
+| v4 (3.5 mm) | 1414 | 1021 | 604 | 1822 | 2366 | 708 | 542 | 570 | 3515 | 715 | 576 | 285 | 1430 |
+| ratio | 1.11 | 1.07 | 1.13 | 1.06 | 1.10 | 1.10 | 1.26 | 1.12 | 1.16 | 1.11 | 1.08 | 1.18 | 1.10 |
+
+| | v3 `fitE_on003` (10 mm) | **v4 `fitE_v4` (3.5 mm)** |
+|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5183, −0.013229 | **3.5451, −0.012721** |
+| E at 25 / 50 / 75 % [Pa] | 1540 / 719 / 336 | 1687 / 811 / 390 (+10 / +13 / +16 %) |
+| residual sd / slope error rms (log₁₀) | 0.180 / 0.195 | 0.182 / 0.197 |
+| q0 rule a, b | −0.9676, 0.011076 | −0.9687, 0.010975 (r 0.945) |
+| patients in the rule | 13 (23–86 %) | 13 (23–86 %): the same three at a bound (karl10, karl18 at 16 kPa, karl23 at 160 Pa) |
+| ASSD fit median / mean [mm] | 6.36 / 7.15 | 6.33 / 7.19 |
+| ASSD leave-one-out median / mean [mm] | 6.58 / 7.38 | 6.63 / 7.39 |
+| LOO − fit median / mean / max [mm] | +0.12 / +0.23 / +0.95 (karl02) | +0.11 / +0.20 / +0.82 (karl02) |
+| leave-one-out failures | 0 | 0 |
+| cost (GPU, 4 jobs) | | fits 1.1–7.0 min (patient_2 7.0, patient_1 6.5, karl23 5.8), 0 failed solves of 165; leave-one-out 0.25–8.6 min, 0 of 37 |
+
+- **What the finer mesh changes is E, not the fit or the prediction:** E +6 to +26 % (median +10 %), more on the larger collapses (karl19 +26 %, patient_2 +18 %), as the pilot said (7k: P1 too stiff at 10 mm). The rule is shifted up and slightly flatter; its scatter, the fit ASSD and the leave-one-out are unchanged within 0.05 mm. The pilot patients reproduce their 3.5 mm pilot E within 0.5 %.
+- So the 10 mm model with the v3 rule stays the fast prediction (same accuracy, consistent E for its mesh); `calibration/E_v4.json` is the reference E for models on 3.5 mm meshes (model accurate: parenchyma at 3.5 mm + vessels), where E must be close to the converged value.
+- The three patients at a bound (karl10 +2.29, karl18 +2.40, karl23 +6.64 mm in leave-one-out) are the same as in v3: not a mesh effect.
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).
