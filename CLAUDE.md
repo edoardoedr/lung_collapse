@@ -66,6 +66,7 @@ python scripts/qa_segmentation.py [patient ...]   # Mac env lungct: dense voxels
 python scripts/emphysema_map.py [patient ...]   # Mac env lungct: results/<p>/emphysema.nrrd (LAA < -950 HU, both lungs)
 # Slicer (Mac): PATIENT = "karl08"; p = r"<repo>/scripts/slicer_emphysema.py"; exec(open(p).read(), {"__file__": p, "PATIENT": PATIENT})   # CT + emphysema map
 # Slicer (Mac): PATIENT = "karl23"; p = r"<repo>/scripts/slicer_compare.py"; exec(open(p).read(), {"__file__": p, "PATIENT": PATIENT})   # CT + cavity + real collapsed + fit_final + pred
+python scripts/trees_to_inflated.py --fem <FEM_v3_HD> --run fitE_on003 --trees <centerlines_HD> --out <trees_inflated_v3> [--patients ...] [--margin 6]   # airways / vessels of the pneumothorax CT -> inflated lung through each fit (barycentric pull-back); <p>/<tree>_inflated.vtk = inputs.<tree>
 python scripts/add_wall_field.py --config configs/<p>.json [--grid 1.5] [--smoothing 3]   # wall field into an existing problem.npz
 python scripts/init_output_dir.py --configs configs/*.json [--apply]   # new output_dir <- setup + v2 runs of the old one (dry run without --apply)
 python scripts/check_jacobian.py --config configs/<p>.json [--set ...] [--solver getfem] [--options '{...}']

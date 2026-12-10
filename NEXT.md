@@ -25,6 +25,7 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
 
 ### Model accurate: tests (server, GPU), in this order
 
+- [ ] **Trees in the inflated lung from the v3 fits** (Edoardo, server): `scripts/trees_to_inflated.py` on FEM_v3_HD / FEM_v3_CZ, run `fitE_on003` (the method of the v2 samples: karl01 v2 reproduced, results 5n). The inputs of T0–T4.
 - [ ] **T-1, mesh of the vessels (before T0).** Today less than one element across a vessel (results 5n: 4.3 mm obtained for 2.2 asked). Two ways to compare: (a) the size imposed in the whole volume of the vessels, levels 2 / 1.5 / 1 mm (karl01: 0.1 / 0.2 / 0.6 M tets); (b) Edoardo's idea: the centerlines (from the surfaces, e.g. VMTK / Slicer's Extract Centerline) to drive Netgen (size along the centreline with its radius, or the vessels as their own subdomains). Convergence study on karl01 and 2–3 patients: collapse %, lung surface, tumour and vessel displacements at fixed pressure; keep the coarsest mesh within ~1 mm and ~1 point of collapse.
 
 Separate the two effects: the finer mesh and the stiff trees.
