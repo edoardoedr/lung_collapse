@@ -56,6 +56,7 @@ python main_calibrate.py --configs configs/*.json --fit E [nu] [--rule E|E_rho|s
 JOBS=4 bash scripts/run_all.sh [case ...] [-- main_fit.py args]    # configs/<case>.json in parallel; logs_run_all/<case>[_$LOG].txt
 python scripts/fit_cohort.py --configs configs/karl*.json --param physics.E_Pa --values 1000 1700 3000 [--jobs 4] [--collect]
 python scripts/summarize_runs.py <results folder> [--runs fit E1000] [--out analysis/runs_v3.csv]   # Mac or server; in git: runs_v2.csv, runs_final.csv (v2), runs_v3.csv (campaign v3)
+python scripts/compare_runs.py RUN_DIR_A RUN_DIR_B | --roots <folders of cases> --runs A B [--tol 0] [--quiet]   # regression: two runs (state.npz, summary numbers, csv tracks, sequence files); exit 1 when they differ beyond tol
 python scripts/cavity_volumes.py --configs configs/*.json [--fit-run fitE_nu30] [--out analysis/cavity.csv]   # cavity vs contralateral lung volume, trachea shift, vs fitted E (server)
 python scripts/ct_density.py [--fit-run fitE_nu30] [--out analysis/ct_density.csv]   # lung mass / density from the CT (Input_CT/), Mac env lungct
 python scripts/ct_density.py --config configs/<p>.json --ct <file> [--write-config]   # (the pipeline's `ct` step does this from inputs.ct)   # one patient; without a collapsed lung: mean density of the inflated lung (air from the trachea)
