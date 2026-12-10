@@ -97,7 +97,7 @@ Writes `fem/setup/problem.npz`, read by the `collapse` and `fit` steps. Rerun it
 | `clamp.min_points` | 20 | The first ball grows until the clamp holds at least this many surface points, not all in a plane (otherwise rigid motions stay free). | 10–50 |
 | `clamp.growth` | 1.1 | Factor of each growth step. | 1.05–1.3 |
 | `clamp.max_growth_steps` | 10 | Maximum growth steps. | 5–20 |
-| `mesh_size_mm` | 10.0 | Netgen `maxh`: maximum tetrahedron size inside the lung (the surface keeps the `geometry` triangles). The mesher is Netgen (LGPL, `pip install netgen-mesher`); Gmsh was removed on 2026-11-18 (analysis/results.md 7d: same fits and leave-one-out, better tetrahedra). | 8–14 mm |
+| `mesh_size_mm` | 10.0 | Netgen `maxh`: maximum tetrahedron size inside the lung (the surface keeps the `geometry` triangles). The mesher is Netgen (LGPL, `pip install netgen-mesher`); Gmsh was removed on 2026-11-18 (analysis/results.md 7d: same fits and leave-one-out, better tetrahedra). The fitted E depends on it (P1 tets stiffer on a coarse mesh): at 10 mm 10–16 % below 2.5 mm, 3.5 mm within 1–3.5 % (analysis/results.md 7k); the cohort configs use 3.5 (campaign v4), the prediction 10 with the v3 rule: a rule is valid at the mesh size it was fitted on. | 3.5–14 mm |
 | `mesh_optsteps3d` | 10 | Netgen 3D optimisation steps (Netgen's default 3 left slivers on karl04). | 5–20 |
 | `mesh_timeout_s` | 300 | Netgen is killed after this time. | 60–600 s |
 | `wall.surface` | `reference` | The cavity the lung may not leave. `reference` = the inflated surface itself; a file name (in `data_dir`) = that closed surface; `null` = no wall. With gravity the wall carries the lung's weight, so the physical model needs it. | `reference`, file, `null` |

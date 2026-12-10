@@ -1,7 +1,7 @@
 {
   "patient": "karl17",
   "data_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/vtk_surfaces_HD/karl17",
-  "output_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/FEM_v3_HD/karl17",
+  "output_dir": "/home/jovyan/Dataset_Lungs/HD_dataset/FEM_v4_HD/karl17",
   "steps": [
     "ct",
     "check_inputs",
@@ -72,7 +72,7 @@
       "growth": 1.1,
       "max_growth_steps": 10
     },
-    "mesh_size_mm": 10.0,
+    "mesh_size_mm": 3.5,
     "mesh_optsteps3d": 10,
     "mesh_timeout_s": 300,
     "wall": {
@@ -131,7 +131,7 @@
     "wall_max_updates": 15,
     "wall_settle_mm": 0.5,
     "adaptive_steps": true,
-    "max_solve_s": 120,
+    "max_solve_s": 1800,
     "device": null,
     "linear_solver": null
   },

@@ -732,6 +732,24 @@ Goal: fits and leave-one-outs on a Mac (Apple GPU, mps, float32 only). Only the 
 - mps needed the materials' constants as tensors (`ones_like(J)`): with Python numbers forward mode made a float64 that mps does not have.
 - karl23: the float64 reference from rest failed (`fail_maxit` ×10 down to the minimum load step), not a float32 problem: the fit reached that load by warm starts.
 
+### 7k. Volume mesh convergence, no vessels (server, 2026-12-10, `mesh_pilot/<p>_h<maxh>`, `analysis/mesh_pilot.csv` on the server)
+
+Before a campaign v4 on finer meshes (the base of model accurate). Each case rebuilt from scratch (`ct` → `fit`) with `fem_setup.mesh_size_mm` = Netgen maxh 10 / 7 / 5 / 3.5 / 2.5 mm, the v3 model (inflated hilum, barrier onset 0.03), fit of q0 + E (`fitE`), `max_solve_s` 1800. The surface (ACVD, ~480 nodes) is the same at every maxh: only the inside is refined. E fitted [Pa] (difference from 2.5 mm), tets:
+
+| patient (collapse) | 10 mm | 7 mm | 5 mm | 3.5 mm | 2.5 mm |
+|---|---|---|---|---|---|
+| karl01 (28 %) | 1273 (−11 %), 2.8 k | 1323 (−7.5 %), 6.4 k | 1380 (−3.5 %), 18 k | 1409 (−1.5 %), 67 k | 1430, 167 k |
+| karl04 (48 %) | 534 (−12 %), 5.4 k | 547 (−10 %), 20 k | 573 (−5.9 %), 41 k | 604 (−0.8 %), 185 k | 609, 372 k |
+| patient_2 (83 %) | 241 (−16 %), 6.7 k | 266 (−7.0 %), 30 k | no summary (53 k) | 276 (−3.5 %), 267 k | 286, 454 k |
+| karl08 (27 %) | 2142 (−9.4 % from 3.5), 5.6 k | 2271, 17 k | 2346, 41 k | 2365, 154 k | – |
+| karl17 (20 %) | 643 (−9.6 % from 3.5), 4.2 k | 668, 9.6 k | 697, 29 k | 711, 90 k | – |
+
+- **The fit does not improve with the mesh:** ASSD within 0.15 mm over 10 → 2.5 mm (karl04 8.46 → 8.34, patient_2 9.92 → 10.1, karl17 6.10 → 6.18); q0 and the collapse % unchanged (q0 within 0.02). The shape error (5–10 mm) is the model's, not the discretisation's.
+- **E depends on the mesh:** P1 tets are too stiff on a coarse mesh and the fit lowers E. At 10 mm E is 10–16 % below 2.5 mm, more on the larger collapses: the bias is not a constant factor, it also tilts the E rule. The v3 rule is consistent with the 10 mm meshes it is applied on (fast model); a model on a finer mesh (accurate, with vessel E in absolute values) needs a rule fitted at its resolution.
+- **3.5 mm is within 1–3.5 % of 2.5 mm** (karl04 converged at 0.8 %, patient_2 still 3.5 %).
+- **Cost of one fit** (GPU, other jobs running): 10 mm 0.1–0.4 min; 3.5 mm 1.2–4.6; 2.5 mm 2.5 (karl01), 12 (karl04), 32 (patient_2).
+- No failed solve in 22 fits. patient_2: 4 summaries for 5 meshes; 266 Pa is 7 mm (its log: 1.2 min), the 3.5 / 2.5 mm columns read from the run times (4.2 / 32 min), the 5 mm summary missing: to confirm from the `case` column of `mesh_pilot.csv`.
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).
