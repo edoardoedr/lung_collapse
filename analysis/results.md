@@ -740,15 +740,16 @@ Before a campaign v4 on finer meshes (the base of model accurate). Each case reb
 |---|---|---|---|---|---|
 | karl01 (28 %) | 1273 (−11 %), 2.8 k | 1323 (−7.5 %), 6.4 k | 1380 (−3.5 %), 18 k | 1409 (−1.5 %), 67 k | 1430, 167 k |
 | karl04 (48 %) | 534 (−12 %), 5.4 k | 547 (−10 %), 20 k | 573 (−5.9 %), 41 k | 604 (−0.8 %), 185 k | 609, 372 k |
-| patient_2 (83 %) | 241 (−16 %), 6.7 k | 266 (−7.0 %), 30 k | no summary (53 k) | 276 (−3.5 %), 267 k | 286, 454 k |
+| patient_2 (83 %) | 241 (−16 % from 3.5), 6.7 k | 266 (−6.8 %), 30 k | 276 (−3.3 %), 53 k | 286, 267 k | failed, 454 k |
 | karl08 (27 %) | 2142 (−9.4 % from 3.5), 5.6 k | 2271, 17 k | 2346, 41 k | 2365, 154 k | – |
 | karl17 (20 %) | 643 (−9.6 % from 3.5), 4.2 k | 668, 9.6 k | 697, 29 k | 711, 90 k | – |
 
 - **The fit does not improve with the mesh:** ASSD within 0.15 mm over 10 → 2.5 mm (karl04 8.46 → 8.34, patient_2 9.92 → 10.1, karl17 6.10 → 6.18); q0 and the collapse % unchanged (q0 within 0.02). The shape error (5–10 mm) is the model's, not the discretisation's.
 - **E depends on the mesh:** P1 tets are too stiff on a coarse mesh and the fit lowers E. At 10 mm E is 10–16 % below 2.5 mm, more on the larger collapses: the bias is not a constant factor, it also tilts the E rule. The v3 rule is consistent with the 10 mm meshes it is applied on (fast model); a model on a finer mesh (accurate, with vessel E in absolute values) needs a rule fitted at its resolution.
-- **3.5 mm is within 1–3.5 % of 2.5 mm** (karl04 converged at 0.8 %, patient_2 still 3.5 %).
-- **Cost of one fit** (GPU, other jobs running): 10 mm 0.1–0.4 min; 3.5 mm 1.2–4.6; 2.5 mm 2.5 (karl01), 12 (karl04), 32 (patient_2).
-- No failed solve in 22 fits. patient_2: 4 summaries for 5 meshes; 266 Pa is 7 mm (its log: 1.2 min), the 3.5 / 2.5 mm columns read from the run times (4.2 / 32 min), the 5 mm summary missing: to confirm from the `case` column of `mesh_pilot.csv`.
+- **3.5 mm is within 1–1.5 % of 2.5 mm** on karl01 / karl04 (karl04 moved 5.4 % from 5 to 3.5 mm, then 0.8 %); patient_2 still moves 3.5 % from 5 to 3.5 mm, its 2.5 mm fit failed: the first solve (from rest, q 0.2 → the start) ran out of `max_solve_s` 1800 s (284 Newton iterations, `fail_maxit` 3, 233 k dofs; time: linear (cuDSS) 943 s = 3.3 s per solve, barrier 475 s = 0.35 s per assembly on the host, torch core 190 s, `_csr` 176 s). At ~450 k tets the barrier and `_csr` (numpy, host) cost as much as the core: the first things to move to the GPU for model accurate.
+- **Cost of one fit** (GPU, other jobs running): 10 mm 0.1–0.4 min; 3.5 mm 1.2–4.6, patient_2 32; 2.5 mm 2.5 (karl01), 12 (karl04).
+- No failed solve in 22 fits. Chosen for campaign v4: 3.5 mm (user, 2026-12-10).
+- **The 10 mm runs are a regression check of the current main on the GPU:** rebuilt from scratch (ct, ACVD, hilum, Netgen, fit) they reproduce the v3 `fitE_on003` fits: E within 3e-11 Pa (patient_2 6e-8 Pa), q0, ASSD and the number of solves equal.
 
 ## 8. Evidence behind the design choices
 
