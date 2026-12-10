@@ -90,6 +90,19 @@ def closest_point_on_triangles(X, P, tris, chunk=256):
     return dist, close, tri
 
 
+def surface_samples(P, T, n=4):
+    """(samples, gap): points of the triangles (P, T) at barycentric steps of 1/n, and gap = the longest edge / n,
+    so that every point of the surface lies within gap of a sample (a triangle split in n x n is made of
+    triangles with edges <= longest / n, every point of one within that of a corner)."""
+    i, j = np.meshgrid(np.arange(n + 1), np.arange(n + 1), indexing="ij")
+    keep = i + j <= n
+    w = np.c_[i[keep], j[keep], n - i[keep] - j[keep]] / float(n)            # (k, 3) barycentric
+    V = P[T]                                                               # (m, 3, 3)
+    S = np.einsum("kc,mcd->mkd", w, V).reshape(-1, 3)
+    L = max(np.linalg.norm(V[:, a] - V[:, b], axis=1).max() for a, b in ((0, 1), (1, 2), (2, 0)))
+    return S, L / n
+
+
 def inside_closed_surface(X, P, tris):
     """Points of X inside the closed surface (P, tris): winding number (solid angles), any orientation."""
     A, B, C = P[tris[:, 0]], P[tris[:, 1]], P[tris[:, 2]]
@@ -136,6 +149,7 @@ class TumourTracker:
                              "inside the parenchyma (check the segmentation and the lung side)"
                              % (name, np.round(self.c_ref, 1).tolist(), name))
         self.tet, self.bary, self.outside = self._locate(self.X)
+        self._relocate()
         if compact:
             (self.c_tet,), (self.c_bary,), _ = self._locate(self.c_ref[None])
         n_out = int((~ins).sum())
@@ -165,15 +179,37 @@ class TumourTracker:
     def _clip(self, lung_P, lung_T):
         """A tree cut to the lung: the triangles with a point farther than TREE_CLIP_MM outside are dropped,
         the unused points too. Inside = in a tetrahedron (the winding number only for the others: fast)."""
+        from scipy.spatial import cKDTree
         _, _, out = self._locate(self.X)
         ins = ~out
-        if out.any():
-            ins[out] = inside_closed_surface(self.X[out], lung_P, lung_T)
         far = np.zeros(len(self.X), bool)
-        o = np.flatnonzero(~ins)
+        o = np.flatnonzero(out)
         if len(o):
-            d, _, _ = closest_point_on_triangles(self.X[o], lung_P, lung_T)
-            far[o] = d > TREE_CLIP_MM
+            # points far from the surface (the mediastinum, the other lung) need no exact test: the distance to
+            # samples of the surface minus their spacing is a lower bound of the distance to it (a point that far
+            # and in no tetrahedron is outside: a point deep inside lies in one of its candidate tetrahedra)
+            S, gap = surface_samples(lung_P, lung_T)
+            d_s, _ = cKDTree(S).query(self.X[o])
+            sure = d_s - gap > TREE_CLIP_MM
+            # ... unless it lies in a tetrahedron the first search missed (deep inside, past its candidates):
+            # only a point within a tetrahedron's circumscribing radius of its centroid can be in it; those
+            # are searched again with more candidates
+            r_tet = np.linalg.norm(self._T - self._T.mean(1, keepdims=True), axis=2).max()
+            s_idx = o[sure]
+            d_c, _ = self._tree.query(self.X[s_idx])
+            near = s_idx[d_c <= r_tet]
+            if len(near):
+                _, _, still = self._locate(self.X[near], k=min(8 * self._k, len(self._T)))
+                ins[near[~still]] = True
+                sure[np.isin(o, near[~still])] = False
+            far[o[sure]] = True
+            o = o[~sure]                                        # near the surface: exact tests
+            if len(o):
+                ins[o] = inside_closed_surface(self.X[o], lung_P, lung_T)
+                o = o[~ins[o]]
+                if len(o):
+                    d, _, _ = closest_point_on_triangles(self.X[o], lung_P, lung_T)
+                    far[o] = d > TREE_CLIP_MM
         keep = ~far[self.tris].any(1)
         self.cut_triangles = int((~keep).sum())
         if self.cut_triangles:
@@ -186,10 +222,30 @@ class TumourTracker:
                                  % self.name)
         self._inside = ins
 
-    def _locate(self, X):
-        """(tet, barycentric (n, 4), outside flag) of each point: the containing tetrahedron, else the
-        candidate whose barycentric coordinates are least negative (the nearest, for points outside)."""
-        _, cand = self._tree.query(X, k=self._k)
+    def _relocate(self):
+        """The points the first search left outside but within a tetrahedron's circumscribing radius of a
+        centroid (deep in the mesh, past their candidates): searched again with 8x the candidates."""
+        o = np.flatnonzero(self.outside)
+        if not len(o):
+            return
+        r_tet = np.linalg.norm(self._T - self._T.mean(1, keepdims=True), axis=2).max()
+        d_c, _ = self._tree.query(self.X[o])
+        o = o[d_c <= r_tet]
+        if len(o):
+            tet, bary, out = self._locate(self.X[o], k=min(8 * self._k, len(self._T)))
+            f = o[~out]
+            self.tet[f], self.bary[f], self.outside[f] = tet[~out], bary[~out], False
+
+    def _locate(self, X, k=None):
+        """(tet, barycentric (n, 4), outside flag) of each point: the containing tetrahedron among the k
+        (default self._k) with the nearest centroids, else the candidate whose barycentric coordinates are
+        least negative (the nearest, for points outside). In chunks (memory n x k)."""
+        k = k or self._k
+        if len(X) * k > 4_000_000:
+            step = max(1, 4_000_000 // k)
+            parts = [self._locate(X[i:i + step], k) for i in range(0, len(X), step)]
+            return tuple(np.concatenate(z) for z in zip(*parts))
+        _, cand = self._tree.query(X, k=k)
         cand = np.atleast_2d(cand).reshape(len(X), -1)
         rel = X[:, None, :] - self._T[cand, 0]                  # (n, k, 3)
         l123 = np.einsum("nkij,nkj->nki", self._inv[cand], rel)
