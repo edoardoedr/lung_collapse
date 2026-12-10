@@ -189,11 +189,11 @@ class DeviceTangent:
     cross to the host (before: the element blocks, ~0.5 GB per assembly at 450 k tets, and a new
     cuDSS analysis at every solve).
 
-    A solve on the kept analysis is checked (|A x - b| / |b| < CHECK); if it fails, or nvmath refuses
-    the reuse, it is redone by a one-shot cuDSS solve (analysis + factorisation, as before; counted in
-    linear_fallbacks) and the run continues one-shot. Many right-hand sides (the fit Jacobian): one-shot."""
+    A solve on the kept analysis is checked (backward error |A x - b| / (|A| |x| + |b|) < CHECK, inf
+    norms); if it fails, or nvmath refuses the reuse, it is redone by a one-shot cuDSS solve (analysis
+    + factorisation, as before; counted in linear_fallbacks) and the run continues one-shot. Many right-hand sides (the fit Jacobian): one-shot."""
 
-    CHECK = 1e-8
+    CHECK = 1e-10
 
     def __init__(self, solver, device):
         import warnings
@@ -256,7 +256,9 @@ class DeviceTangent:
             try:
                 x = self._kept(b)
                 r = torch.zeros_like(b).index_add_(0, self.row, self.values * x[self.col]) - b
-                rel = float(torch.linalg.norm(r) / max(float(torch.linalg.norm(b)), 1e-300))
+                a_inf = torch.zeros_like(b).index_add_(0, self.row, self.values.abs()).max()
+                scale = a_inf * x.abs().max() + b.abs().max()      # normwise backward error, inf norms
+                rel = float(r.abs().max() / max(float(scale), 1e-300))
                 if np.isfinite(rel) and rel < self.CHECK:
                     return x.cpu().numpy()
                 log.warning("cuDSS with the kept analysis: residual %.1e > %.0e: one-shot solves from now on",
@@ -270,6 +272,10 @@ class DeviceTangent:
 
     def _kept(self, b):
         from nvmath.sparse.advanced import DirectSolver
+        # The operands live on the GPU, so nvmath works on them in place: new values (self.values, shared
+        # by self.A) and a new right-hand side (copied into self._b) are seen without reset_operands, which
+        # for a would drop the plan ("Factorization cannot be performed before plan()", server 2026-12-10).
+        # Were nvmath to copy them, the factorisation would be stale: the residual check in solve catches it.
         if self._solver is None:
             self._b = b.clone()
             self._solver = DirectSolver(self.A, self._b)
@@ -277,9 +283,7 @@ class DeviceTangent:
             self._factored = -1
         else:
             self._b.copy_(b)
-            self._solver.reset_operands(b=self._b)
         if self._factored != self.version:
-            self._solver.reset_operands(a=self.A)               # same sparsity, new values: analysis kept
             self._solver.factorize()
             self._factored = self.version
         return self._solver.solve()
