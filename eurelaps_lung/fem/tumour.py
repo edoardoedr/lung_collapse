@@ -29,6 +29,7 @@ import numpy as np
 log = logging.getLogger(__name__)
 
 TREE_CLIP_MM = 5.0                    # a tree's points farther outside the inflated lung are cut away
+TREE_KEPT_WARN = 2.0                  # % of a tree's triangles kept below which the side is likely wrong (warning)
 
 TRACK_COLUMNS = ("frame", "load_percent", "volume_percent", "collapse_percent",
                  "centroid_L", "centroid_P", "centroid_S", "disp_L", "disp_P", "disp_S", "disp_mm",
@@ -143,10 +144,19 @@ class TumourTracker:
         if n_out:
             d, _, _ = closest_point_on_triangles(self.X[~ins], lung_P, lung_T)
             self.max_outside_mm = float(d.max())
-            log.warning("%s: %d of %d surface points are outside the inflated lung (up to %.1f mm): they move "
-                        "with the nearest tetrahedron", name, n_out, len(self.X), self.max_outside_mm)
-        if not compact:
-            log.info("%s: %d points", name, len(self.X))
+            if compact:                     # a tumour partly outside the lung: worth a look
+                log.warning("%s: %d of %d surface points are outside the inflated lung (up to %.1f mm): they move "
+                            "with the nearest tetrahedron", name, n_out, len(self.X), self.max_outside_mm)
+        if not compact:                     # a tree: expected (the cut, the hilum), one line of log
+            n_in = self.cut_triangles + len(self.tris)
+            kept = 100.0 * len(self.tris) / n_in
+            msg = ("%s: kept the part inside the lung, %d points (%.0f %% of the triangles cut away: mediastinum, "
+                   "other lung)%s" % (name, len(self.X), 100.0 - kept,
+                                      "; %d points up to %.1f mm outside move with the nearest tetrahedron"
+                                      % (n_out, self.max_outside_mm) if n_out else ""))
+            if kept < TREE_KEPT_WARN:
+                log.warning("%s: only %.1f %% of %s is inside this lung: is it the lung's side?", name, kept, name)
+            log.info(msg)
             return
         d_c, _, _ = closest_point_on_triangles(self.c_ref[None], lung_P, lung_T)
         log.info("%s: %d points, %.1f mL, centroid %s mm (LPS), %.1f mm below the pleura, in tetrahedron %d",
@@ -170,8 +180,6 @@ class TumourTracker:
             used = np.unique(self.tris[keep])
             new = np.full(len(self.X), -1, np.int64)
             new[used] = np.arange(len(used))
-            log.info("%s: %d of %d triangles cut away (points more than %.0f mm outside the lung)", self.name,
-                     self.cut_triangles, len(self.tris), TREE_CLIP_MM)
             self.X, self.tris, ins = self.X[used], new[self.tris[keep]], ins[used]
             if not len(self.tris):
                 raise ValueError("%s: nothing inside the inflated lung (check the segmentation and the lung side)"
