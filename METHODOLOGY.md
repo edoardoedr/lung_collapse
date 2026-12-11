@@ -342,6 +342,7 @@ $$
 - A start-up solve checks the sign convention of the pressure.
 - Before each solve the model is restarted from the state of lowest cost found so far, with its load, so that a shrinking trust region means a shrinking load increment.
 - A solve that does not converge is a rejected trial: its residual is set to twice the best one.
+- If the very first solve fails, which happens for large loads solved from rest (patient_2 at E 286 Pa), the start is searched as in the forward problem. $q_0$ is set so that the volume ratio of the target is reached, with the starting $E$, and a failed solve halves $q_0$ from the last converged one. The fit then starts from that state.
 - The fit stops on the optimiser's tolerances ($10^{-6}$ relative change of cost or parameters), when the best error improves by less than 0.5 % over three iterations, at an error of 2.5 mm, or on a time budget. The result is the state of lowest root-mean-square distance.
 
 ### 6.4 Diagnostic perturbations

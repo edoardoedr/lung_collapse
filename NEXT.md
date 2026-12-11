@@ -26,11 +26,29 @@ Goal: from the supine CT of a new patient, the collapse in the operating positio
   - **Known limits:**
     - the fit misses the real collapsed lung by ~6 mm (ASSD): tree parts outside the fitted lung are extrapolated (≤ `--margin` 6 mm) or dropped;
     - the rigid section assumes that the vessels are not compressed in the collapse (reasonable for airways and arteries, less for small veins).
-- [ ] **First fits of the model accurate** (user, 2026-12-11), on Domenico's branch with the pulled-back trees.
+- [ ] **First fits of the model accurate** (user, 2026-12-11), on Domenico's branch with the pulled-back trees, in a new output folder built from scratch: `FEM_v4_vessels_{HD,CZ}/<p>` (all the steps `ct` → `fit`, run `fitq0_vessels`; the v4 folders untouched).
   - **E fixed per patient** at its `fitE_v4` value, q0 fitted. Reason: his `config.py` refuses E fitted with structures of their own material, because their E is absolute and their ratio to the parenchyma would change with E.
   - **Structures' E** = ratio × the patient's E: airways 50×, vessels 10× (his placeholders).
   - **Compare with `fitE_v4`:** q0 / p0, ASSD, collapse %, solve times.
+  - **patient_2** (2026-12-11): its first solve from rest failed with and without the vessels, and also with main's code. The fit at a fixed E had never had to solve the full load from rest: `fitE_v4` arrived there from E 1360, and `loo_v4` used the volume search with halving. Fixed on main by `fit.start_by_volume`: after a failed first solve, the start comes from the volume search, as the forward run does (test `test_fit_start_by_volume`). It must reach Domenico's branch before patient_2 is refitted with the vessels.
   - **Next:** E as a ratio to the parenchyma in his config, so that E can be fitted with the trees, then the rule; sensitivity to the ratio (3× / 10× / 30×).
+- [ ] **Model fast / accurate: explicit keys instead of an implicit switch** (user, 2026-12-11; to agree with Domenico before his branch is merged into main, when it becomes the package's interface, Slicer included). On his branch "accurate" is inferred from a structure having a material of its own, and that one fact changes three independent things:
+  - **physics:** the structures' materials (`physics.materials`): fine;
+  - **mesh:** the refinement at the structures, in `fem/setup_accurate/`;
+  - **numerics:** `newton_reuse` 0.8 with no cap (`config.ACCURATE_NEWTON_REUSE`), set without the user asking.
+  - **Problems:**
+    - hidden choices: the modified Newton made patient_2's first solve fail on the server GPU (2026-12-11: fail_maxit 12, 217 reused iterations, 460 s), where with cuDSS it barely pays; the fits run with `--set solver.newton_reuse=0`;
+    - comparisons not clean: the vessels change the mesh and the solver too (his karl01 mesh: parenchyma 5.1 mm instead of 3.5, E ~3.5–7 % lower);
+    - no room for other representations, e.g. stiff vessels on the fast mesh (embedded 1D, below).
+  - **Proposal:**
+    - explicit, independent keys:
+      - `physics.materials.<structure>` (as now);
+      - `fem_setup.structures.<structure>.representation`: `passive` | `conforming` (his refined mesh) | later `embedded`;
+      - the solver numerics: from the platform rules (`fem/solvers/device.py`) and what the config writes, never from the model;
+    - "fast" and "accurate" as presets (default files like `predict_default.json`) that fill those keys; `--model fast|accurate` stays for Slicer, and `config_used_*.json` shows everything;
+    - each preset with its own calibration (rule file): the vessels change E, so the accurate model needs its E rule. This needs the structures' E as a ratio to the parenchyma's, so that E can be fitted with them;
+    - the setup folder named from its content (structures + representation + refinement) instead of one `setup_accurate/`, so that variants do not overwrite each other.
+  - Not before the first fits with the vessels (`FEM_v4_vessels`): those run with his branch as it is.
 - [ ] **Alternatives to the conforming mesh** (to discuss with Domenico; his conforming model is the reference for validating them).
   - **(a) Embedded 1D elements on the centrelines** (preferred):
     - how: each centreline point tied to its host tetrahedron by barycentric coordinates (no new unknowns, as the pull-back); each segment adds an axial energy E·A/L, later bending E·I from consecutive segments; A and I from the centreline `Radius`, the tube wall for airways and vessels (E_eff ≈ E_wall·2t/r);

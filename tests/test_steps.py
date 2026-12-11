@@ -264,6 +264,45 @@ def test_fit_real_target():
         s["assd_mm"], s["baseline_assd_mm"], s["physics"]["p0_Pa"], s["collapse_percent"], s["evals"])
 
 
+def test_fit_start_by_volume():
+    """A fit whose first solve fails (patient_2 at E 286 Pa from rest, 2026-12-11) starts again from the volume search
+    (fit.start_by_volume, forward.find_q0) and reaches the fit that did not fail."""
+    cfg = config(["run_name=start_ok"])
+    if cfg is None:
+        return "skipped"
+    fit.run(cfg)
+    ok = summary(cfg)
+    make = fit.make_solver
+
+    def failing(*a, **k):                     # the second solve (the fit's first, after the sign check) fails
+        s = make(*a, **k)
+        solve, n = s.solve, [0]
+
+        def solve_once_failing(*args):
+            n[0] += 1
+            return None if n[0] == 2 else solve(*args)
+        s.solve = solve_once_failing
+        return s
+    fit.make_solver = failing
+    try:
+        cfg = config(["run_name=start_fail"])
+        fit.run(cfg)
+    finally:
+        fit.make_solver = make
+    s = summary(cfg)
+    st = s["start_search"]
+    assert ok["start_search"] is None and st is not None and s["failed_solves"] == 1, (st, s["failed_solves"])
+    assert abs(st["reached"] - s["target_volume_ratio"]) <= cfg.collapse.volume_tol, st
+    # the same minimum within the level plateau stop (fit.level_min_improve 0.005: the restarted level stops there,
+    # 2026-12-11: loss 12.515 vs 12.504 mm, q0 0.3896 vs 0.3851)
+    l0, l1 = ok["levels"][-1]["best_err_mm"], s["levels"][-1]["best_err_mm"]
+    assert abs(l1 - l0) < 2 * cfg.fit.level_min_improve * l0 and abs(s["physics"]["q0"] - ok["physics"]["q0"]) < 0.01, (
+        l1, l0, s["physics"]["q0"], ok["physics"]["q0"])
+    return ("start q0 %.4f (volume %.3f) in %d solves; fit q0 %.4f vs %.4f without the failure, loss %.3f vs %.3f mm, "
+            "ASSD %.3f vs %.3f mm" % (st["q0"], st["reached"], len(st["history"]), s["physics"]["q0"], ok["physics"]["q0"],
+                                     l1, l0, s["assd_mm"], ok["assd_mm"]))
+
+
 def sphere(center, radius, n=200, seed=0):
     """(points, triangles) of a closed, outward-oriented sphere."""
     from scipy.spatial import ConvexHull

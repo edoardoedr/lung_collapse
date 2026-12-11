@@ -268,6 +268,43 @@ def run_level(L, level, x0, ctx):
     return reason, trk.level_best_err
 
 
+def start_by_volume(ctx, problem, model, ph, fc):
+    """The start of a fit whose first solve failed (a large load from rest: patient_2 at E 286 Pa, q0 0.3, slope
+    1.58, failed on every core and mesh, 2026-12-11): q0 searched as the forward run does (forward.find_q0, a
+    failed solve halves q0 from the last converged one, each solve warm-started), at the target's volume ratio,
+    with the start E (and its gravity slope and body force) of the config. Returns (q per triangle, search
+    record); the solver is left at that state, so that the level warm-starts from it."""
+    from .forward import find_q0
+    from .geometry import signed_volume
+    solver, sign, X_ref = ctx["solver"], ctx["sign"], ctx["X_ref"]
+    target = signed_volume(*problem.target_surface) / signed_volume(X_ref, problem.tris)
+    slope = model.slope_of_E(ph.E_Pa.value)
+    body = slope if model.has_body else 0.0
+    free = model.free
+    solver.set_regions(model.per_tri, int(free.sum()))
+    solver.reset()
+    log.info("first solve failed: start searched by volume (target %.1f %% of the inflated one) at E %.0f Pa, "
+             "as the forward run", 100 * target, ph.E_Pa.value)
+
+    def solve(q0):
+        q = q0 + slope * model.hn[free]
+        timeouts = solver.stats().get("fail_time", 0)
+        Us = solver.solve(sign * q, ph.nu.value, body) if model.has_body else solver.solve(sign * q, ph.nu.value)
+        if Us is None:
+            log.info("  q0 %.4f: solve failed", q0)
+            if solver.stats().get("fail_time", 0) > timeouts:
+                raise timeout_error(solver, q0)
+            return None, None
+        r = signed_volume(X_ref + Us, problem.tris) / signed_volume(X_ref, problem.tris)
+        log.info("  q0 %.4f: volume %.1f %% of the inflated one", q0, 100 * r)
+        return Us, r
+
+    q0, _, search = find_q0(solve, target, ph.nu.value, fc)
+    q_tri = np.where(free, q0 + slope * model.hn, np.nan)
+    solver.set_state(solver.get_state(), sign * q_tri, body)
+    return q_tri, search
+
+
 def run(cfg):
     problem = CollapseProblem.load(cfg.setup_dir / "problem.npz")
     if not problem.has_target:
@@ -299,6 +336,7 @@ def run(cfg):
     q_tri, nu_best = model.start_q_tri(), ph.nu.value
     base0 = rms0 if fc.best_by == "rms" else e0             # in the measure that picks the best
     summary, stall, prev = [], 0, base0
+    start_search = None                                     # set when the first solve fails
     stop_reason = "levels exhausted"
     with guarded(trk, int(60 * (fc.time_budget_min + fc.hard_grace_min))):
         for L, level in enumerate(levels, 1):
@@ -311,6 +349,10 @@ def run(cfg):
                     solver.set_state(b["solver_state"], sign * b["q_tri"])
             x0 = level.x0_from(q_tri, nu_best, area)
             reason, lvl_err = run_level(L, level, x0, ctx)
+            if reason == "first solve failed" and trk.best is None:      # from the volume search's state
+                q_tri, start_search = start_by_volume(ctx, problem, model, ph, cfg.collapse)
+                x0 = level.x0_from(q_tri, nu_best, area)
+                reason, lvl_err = run_level(L, level, x0, ctx)
             imp = (prev - trk.best_err) / max(prev, 1e-9)
             summary.append(dict(level=L, parameters=level.P, best_err_mm=float(lvl_err), stop=reason,
                                 evals=trk.level_evals, elapsed_min=trk.elapsed() / 60))
@@ -334,7 +376,7 @@ def run(cfg):
         stop_reason=stop_reason, best_by=fc.best_by, symmetric_weight=loss.sym, best_loss_err_mm=float(b["err"]),
         best_loss_rms_mm=float(b["rms"]), baseline_loss_mm=float(e0),
         parameters=dict(zip(b["param_names"], (float(v) for v in b["params"]))),
-        evals=trk.n_eval, failed_solves=trk.n_fail, solve_s_mean=trk.solve_s / max(trk.n_eval, 1),
+        start_search=start_search, evals=trk.n_eval, failed_solves=trk.n_fail, solve_s_mean=trk.solve_s / max(trk.n_eval, 1),
         elapsed_min=trk.elapsed() / 60, levels=summary))
     log.info("fit (%s): %d solves (%d failed), %.1f min", stop_reason, trk.n_eval, trk.n_fail, res["elapsed_min"])
     for lv in summary:
