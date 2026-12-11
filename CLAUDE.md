@@ -77,6 +77,7 @@ python scripts/collapse_sequence.py --config configs/<p>.json [--frames 30] [--m
 python -m py_compile main_*.py eurelaps_lung/*.py eurelaps_lung/fem/*.py eurelaps_lung/fem/solvers/*.py scripts/*.py
 python3 tests/test_wall_field.py; python3 tests/test_wall_potential.py; python3 tests/test_steps.py; python3 tests/test_calibration.py; python3 tests/test_predict.py; python3 tests/test_barrier.py; python3 tests/test_ct.py; python3 tests/test_device.py   # Mac
 /opt/miniconda3/envs/lungfem/bin/python tests/test_device_tangent.py   # Mac env lungfem: the torch GPU path (DeviceTangent) on the cpu, cuDSS replaced by scipy
+/opt/miniconda3/envs/lungfem/bin/python tests/test_torch_physics.py   # Mac env lungfem: fem/torch_physics.py (residual for the GNN's physics loss) vs the torch core, on results/FEM_v3/karl04
 ```
 
 Pass `2>&1 | tee <name>.txt` on the server so the user can paste the output. Many parallel jobs slow every solve (~15× with 28 jobs): use `JOBS` ≤ 4 when times or failures matter.
@@ -119,6 +120,7 @@ Steps (`eurelaps_lung/runner.py`, modules imported only when their step runs): `
 | `eurelaps_lung/fem/tumour.py` | `TumourTracker` (a structure tied to the mesh by barycentric coordinates; `measure(U)` → deformed surface, centroid, depth, closest pleura point), its outputs (`write_state`, `write_frames`), numpy closest point / inside tests; numpy + scipy only |
 | `eurelaps_lung/fem/run_control.py` | `Tracker` (history, best state, checkpoints, stops), watchdog |
 | `eurelaps_lung/fem/wall_field.py` | `signed_distance_grid` (VTK), `WallField` (numpy tricubic B-spline: value, gradient, Hessian), `penalty` |
+| `eurelaps_lung/fem/torch_physics.py` | the FEM's equilibrium residual in torch, differentiable in U (physics loss of the GNN, GNN_PLAN.md 8): `CollapseResidual` (`residual`, `parts`, `jacobi_scale`, `diagnostics`, `from_config`; material + pressure + barrier + body force + smooth-field wall, = `NodalSolver._assemble_at` to 1e-14), `TorchWallField` (the B-spline wall in torch). Mesh from `nodal.mesh_arrays` (shared with the cores). Not imported by the prediction |
 | `eurelaps_lung/fem/geometry.py` | surface helpers, `WallDistance` (closest point + interpolated normal; VTK) |
 | `eurelaps_lung/fem/regions.py`, `anchor.py`, `volume_mesh.py` | Ward regions, clamp, Netgen (subprocess) |
 

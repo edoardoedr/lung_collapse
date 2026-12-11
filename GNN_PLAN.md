@@ -8,16 +8,16 @@ Contents:
 3. Data: public lungs for training, the 16 patients for testing
 4. Sample generation: forward solves only, continuous, buffered on disk
 5. Graph and features (network input / output)
-6. The network: MeshGraphNet (reference code in plain torch)
-7. Losses: data, physics, physics only
+6. The network: PhysicsNeMo MeshGraphNet (+ a plain torch reference for deployment)
+7. Losses: data, physics, physics only; architecture comparison (neural operators)
 8. Torch versions of the wall and the barrier (needed by the physics loss)
 9. Training
 10. User-facing inference: collapse % or pressure → collapsed lung
 11. Trainable physical parameters against the real collapsed lungs
 12. Evaluation
 13. What to take from MONAI, MONAI Physio, PhysicsNeMo, PyG
-14. Environment and dependencies
-15. Repository layout
+14. Two repositories (dependency, not fork), environment and dependencies
+15. Repository layout; 15b. Configs (JSON)
 16. Milestones with acceptance tests
 17. Risks and known limits
 
@@ -289,7 +289,7 @@ Derived quantities (for losses, metrics and the user): surface `X_ref + U[surf_n
 
 ---
 
-## 6. The network: MeshGraphNet
+## 6. The network: MeshGraphNet (PhysicsNeMo)
 
 ### 6.1 Architecture (Pfaff et al., "Learning Mesh-Based Simulation with Graph Networks", ICLR 2021)
 
@@ -298,9 +298,23 @@ Derived quantities (for losses, metrics and the user): surface `X_ref + U[surf_n
 - **Decoder:** node MLP to 3 (no LayerNorm).
 - One shot (load → final U), not autoregressive: the problem is quasi-static and each sample is an equilibrium.
 
-### 6.2 Reference code (plain torch, no PyG needed at inference)
+### 6.2 Code base: PhysicsNeMo (user, 2026-12-11)
 
-Plain torch keeps the deployment light (the Slicer extension already has torch; PyG would be one more dependency). PyG can still be used for batching (`torch_geometric.data.Data`, `Batch`, `DataLoader`): the model only needs `x`, `edge_index`, `edge_attr`.
+The models come from **NVIDIA PhysicsNeMo** (`nvidia-physicsnemo`), the base also of MONAI Physio:
+
+- `physicsnemo.models.meshgraphnet.MeshGraphNet` (the model of 6.1), `BiStrideMeshGraphNet` (multiscale: section 6.3), `X-MeshGraphNet` (partitioned large graphs, not needed at ~1200 nodes);
+- for the architecture comparison (section 7.4): FNO, DeepONet, PINO, Transolver, GeoTransolver (in recent releases);
+- its utilities: distributed training (DDP), checkpoints (`physicsnemo.Module` save / load with the constructor arguments), logging.
+
+Rules:
+
+- **Pin the version** (`nvidia-physicsnemo==<x>` in `pyproject.toml`) and read the API of that version: constructor arguments and the graph type change between releases (the graph models moved from DGL to PyTorch Geometric: the docs have a "Switching from DGL to PyTorch Geometric" page). Wrap the model in `eurelaps_gnn/models/` so that the rest of the code (features, losses, training) does not depend on PhysicsNeMo's graph type.
+- The **hard clamp** (`U = 0` on the clamped nodes) and the de-normalisation are applied in our wrapper, after PhysicsNeMo's decoder.
+- **Deployment (Slicer):** PhysicsNeMo is a heavy dependency for Slicer's Python. Keep the plain torch MeshGraphNet below with the **same parameter names / layout**, and a converter of the trained PhysicsNeMo weights into it (test: same output to float precision on the validation set); or export (TorchScript / ONNX) if the PhysicsNeMo model supports it in the pinned version. Decide at milestone M9.
+
+### 6.2b Plain torch reference (deployment, and a check of the PhysicsNeMo model)
+
+Plain torch keeps the deployment light (the Slicer extension already has torch). The model only needs `x`, `edge_index`, `edge_attr`.
 
 ```python
 import torch
@@ -357,13 +371,12 @@ Batching: concatenate the graphs of a batch and offset `edge_index` (exactly wha
 The lung is ~200–250 mm long; with ~10 mm edges, 15 blocks reach ~150 mm. Equilibrium is global (the clamp, the volume), so:
 
 - `hilum_dist`, `rel_pos` and the broadcast load features give every node global context from the start;
-- if the error is concentrated far from the hilum, add **one coarse level** (a multiscale MGN: a second Netgen mesh with `maxh` ~25 mm, pooling / unpooling by barycentric interpolation), or a **virtual global node** connected to all nodes, or 20–25 blocks.
+- if the error is concentrated far from the hilum, use PhysicsNeMo's **`BiStrideMeshGraphNet`** (multiscale message passing on a hierarchy of the same mesh), or our own coarse level (a second Netgen mesh with `maxh` ~25 mm, pooling / unpooling by barycentric interpolation), or a **virtual global node** connected to all nodes, or 20–25 blocks.
 
 Start with 15 blocks + the global features; add the coarse level only if the errors call for it (milestone M5).
 
 ### 6.4 Alternatives (not first)
 
-- **PhysicsNeMo `MeshGraphNet`** (`physicsnemo.models.meshgraphnet.MeshGraphNet`): the same architecture, maintained by NVIDIA, used by MONAI Physio. Its constructor (input / output dims, `processor_size`, hidden widths) and its graph type (DGL in older versions, PyG in newer ones) depend on the version: check the installed one. A drop-in for 6.2 once the pipeline works.
 - **Conditioning by FiLM:** the global load `(q0, s_g, e_ref, e_col, turn, ν, φ)` through an MLP that scales and shifts the latents of each block, instead of broadcasting it as node features. Try if the broadcast version underfits the load dependence.
 - **Equivariant GNN** (E(3), e.g. EGNN): the problem is rotation equivariant only if gravity rotates too; not needed with a fixed LPS frame.
 
@@ -398,13 +411,52 @@ Expected: little change where the data are dense; better behaviour outside the s
 - The follower pressure with a gravity gradient is **not conservative** in general, so an energy ("deep energy method") is available only for a uniform q (`q0` alone: the pressure term is then `p · ΔV`). Use the residual norm in general; the energy variant as an extra experiment for supine with `s_g` small or zero.
 - Hard clamp (mask) as in 7.1.
 
-Expected: worse than 1 and 2 on accuracy; interesting as a demonstration that the model can be learned without the solver, and as a regulariser.
+Expected: worse than 1 and 2 on accuracy; interesting as a demonstration that the model can be learned without the solver, and as a regulariser. With a neural operator (7.4) this experiment is a **PINO** (physics-informed neural operator).
+
+### 7.4 Experiment 4: architecture comparison (neural operators)
+
+After experiment 1 works with the MeshGraphNet (milestone M5). Same data, features, splits, losses (experiments 1–3 can be repeated per architecture) and metrics; the output is always U on the FEM mesh nodes, so the physics loss and the hard clamp apply unchanged.
+
+| Model | Source | How it handles our per-patient meshes | Role |
+|---|---|---|---|
+| MeshGraphNet (+ BiStride) | PhysicsNeMo | message passing on the mesh edges | reference |
+| **GINO** (Geometry-Informed Neural Operator, Li et al. 2023) | `neuraloperator` (`neuralop.models.GINO`; not in PhysicsNeMo: check the pinned version's API) | graph kernel (nodes → latent grid), FNO on the grid, graph kernel (grid → mesh nodes); the geometry enters as a **signed distance on a grid** | the main neural operator. The signed distance is already there: `problem.wall_grid` (smoothed signed distance of the wall = inflated surface + 5 mm, 1.5 mm grid, `wall_origin`, `wall_spacing`), resampled to the latent grid (e.g. 64³ over a fixed box around the lung, ~4 mm) |
+| **Transolver / GeoTransolver** | PhysicsNeMo (recent releases) | attention over the nodes grouped into learned "physical states" (slices); the mesh as a point set with features | strong on variable geometries; simple to feed (node features of section 5.3, no edges needed) |
+| **DeepONet** | PhysicsNeMo | branch net: the global load (q0, s_g, e_ref, e_col, turn, ν, φ) + a geometry code (e.g. PointNet over the surface nodes); trunk net: each node's position and features | cheapest baseline; probably weaker across geometries |
+| FNO alone | PhysicsNeMo | needs a regular grid: U voxelised in the box and read back at the nodes | only as part of GINO |
+| Geo-FNO | — | needs a map from each lung to a reference grid (a correspondence between lungs) | not planned |
+
+Why it is worth it:
+
+- **global reach:** the FNO inside GINO (and the attention in Transolver) sees the whole lung in one layer, against ~150 mm for 15 MeshGraphNet blocks: the comparison tells whether the MGN's errors far from the hilum are a reach problem;
+- **resolution independence:** an operator can be trained on meshes of different resolution and evaluated on another: e.g. a mixture of the production mesh (`maxh` 10) and finer ones, against the non-converged mesh (1–2 mm);
+- the physics-only training (7.3) is the PINO setting of the literature.
+
+Limits: neural operators usually need more geometries than GNNs (with a few hundred lungs it is plausible, with a few tens the MGN likely wins); the 3D latent grid costs memory (64³ fine on one GPU, 128³ heavy); contact and the compression limit are smoothed as in the MGN.
+
+Report per architecture: the section 12 metrics, parameters, inference time and memory, training time to a given validation error, and the error against the number of training lungs (learning curve: the decisive plot for few geometries).
 
 ---
 
 ## 8. Torch versions of the wall, the barrier and the body force
 
-Without them, `TorchFEM.residual` is not zero at a FEM solution where the lung touches the wall or reaches the compression limit, and the physics loss would fight the data. Put them in `eurelaps_gnn/physics/` (or, better for both projects, in `eurelaps_lung/fem/torch_physics.py`, **[decide]**: a change in this repository, tested here).
+Without them, `TorchFEM.residual` is not zero at a FEM solution where the lung touches the wall or reaches the compression limit, and the physics loss would fight the data.
+
+**They go in `eurelaps_lung`** (user, 2026-12-11), not in the GNN repository: they are the FEM's physics, so they live next to it, are tested against it, and change with it. Module `eurelaps_lung/fem/torch_physics.py` (to be released as `eurelaps_lung` 0.5.0):
+
+**Done (2026-12-11)**, as implemented:
+
+- `TorchWallField(grid, origin, spacing, device, dtype)` / `TorchWallField.from_problem(problem)`: the tricubic B-spline of `wall_field.WallField` in torch (same `ndimage.spline_filter` coefficients), `field(x)` → (φ, ∇φ), differentiable in x; `inside(x)`; points out of the grid take the field at its border.
+- `penalty(g, stiffness, eps)`: the wall force law.
+- `CollapseResidual(problem, options, sign=1.0, device="cpu", dtype="float64", barrier_floor=None)`, or `CollapseResidual.from_config(cfg, problem, ...)` (the options of `cfg.solver_options()`, as `fit.make_solver`). The mesh is prepared by `solvers/nodal.mesh_arrays` (extracted from `NodalSolver`, shared): U is the core's nodal displacement (`solver.get_state().reshape(-1, 3)`). Methods:
+  - `residual(U, q_tri, nu, body=0, body_direction=None)` → (n, 3); `q_tri` = p/E per surface triangle as `load.Level.q_tri` (NaN on the clamped ones), the sign handled inside; `body_direction` = `LoadModel.body_direction`, `body` = `level.body(x)`;
+  - `parts(...)` → dict internal / pressure / barrier / body / wall; `free_residual(...)`; `free` (n,) mask of the nodes with free dofs;
+  - `jacobi_scale(nu)` → the per-node `K_ii` at rest (section 7.2);
+  - `diagnostics(U)` → J_min, inverted tets, tets below φ, tets in the barrier, points out of the wall grid, the largest wall gap;
+  - `barrier_floor`: for losses, `J − φ` clamped from below so that the barrier stays finite (the FEM rejects J ≤ φ).
+- Only the wall as a smooth field (`wall_update: "potential"`); `"outer"` is refused (a linearisation held by the solver).
+- `tests/test_torch_physics.py` (Mac env `lungfem`, karl04 of campaign v3): residual = the torch core's `_assemble_at` to 1e-14 at three states (barrier inactive / thousands of active tets, wall in contact) and away from them, body force, autograd derivative = the core's tangent to 4e-14, B-spline = `WallField` to 1e-15, barrier = `nodal.barrier_terms` to 1e-14, `from_config`; at the FEM solutions the free residual is 6e-10 to 2e-7 of the pressure forces (the Newton tolerance).
+- `torch` imported at the top of `torch_physics.py` is fine (like `torch_solver.py`): no prediction module imports it (`tests/test_predict.py` checks).
 
 ### 8.1 Wall (smooth field, `wall_update: "potential"`)
 
@@ -513,16 +565,47 @@ Time per prediction (GPU, CPU, Mac mps) against the FEM (`predict.run` of the sa
 |---|---|---|
 | **MONAI** (`monai`) | image side of the data preparation: `LoadImaged`, `EnsureChannelFirstd`, `Orientationd`, `Spacingd`; segmentation of missing structures with a bundle (`wholeBody_ct_segmentation`, TotalSegmentator classes: lobes, trachea, pulmonary vessels; or VISTA3D: check its label list) if a dataset lacks them; `monai.metrics` (`DiceMetric`, `HausdorffDistanceMetric`, `SurfaceDistanceMetric`) on voxelised lungs for the evaluation; `set_determinism` | the GNN: core MONAI has no graph / mesh networks |
 | **MONAI Physio** (`monai-physio` 2026.12.0, Apache-2.0, beta) | reference for how NVIDIA trains MeshGraphNets on organ motion (`monai-physio-train-physicsnemo`, `TrainPhysicsNeMoMGN`, `ProcessPhysicsNeMo`), its Neo-Hookean physics-informed loss (`NeoHookeanResidual`), its 3D Slicer integration (`monai-physio-slicer`); possibly its lung PCA shape model to **synthesise extra lung shapes** for training (they would still need the hilum: map it from the template) | training on our data as is: its surrogates take PCA shape parameters and predict on one template mesh, our meshes are per patient (Netgen); its lung model is breathing, not pneumothorax |
-| **PhysicsNeMo** (`nvidia-physicsnemo`) | a maintained `MeshGraphNet` (section 6.4), distributed training utilities | the first version (the plain torch code of 6.2 is enough and lighter to deploy) |
-| **PyTorch Geometric** (`torch_geometric`) | `Data`, `Batch`, `DataLoader` (graph batching), optional `torch_scatter`; graph utilities (`to_undirected`, k-hop) | required at inference (avoid: plain torch model) |
+| **PhysicsNeMo** (`nvidia-physicsnemo`, pinned) | **the code base** (user, 2026-12-11): `MeshGraphNet`, `BiStrideMeshGraphNet`, FNO, DeepONet, PINO, Transolver / GeoTransolver; distributed training, checkpoints | deployment in Slicer as is (heavy): convert the weights to the plain torch model of 6.2b, or export |
+| **neuraloperator** (`neuraloperator`) | GINO (section 7.4), not in PhysicsNeMo | |
+| **PyTorch Geometric** (`torch_geometric`) | the graph type of PhysicsNeMo's graph models in recent releases; `Data`, `Batch`, `DataLoader`; graph utilities (`to_undirected`, k-hop) | required at inference in Slicer (avoid: plain torch model) |
+
+**The physics comes from `eurelaps_lung`, not from these libraries** (user, 2026-12-11): the samples from its FEM, the physics loss from `TorchFEM` + the torch wall / barrier / body force of section 8. Not MONAI Physio's `NeoHookeanResidual` nor a PhysicsNeMo Sym (pointwise PDE, PINN-style) residual: a residual with another discretisation or another Neo-Hookean variant is not zero at our FEM solutions, so the data and physics losses of experiment 2 would disagree and experiment 3 would learn another model than the calibrated one; and neither knows the follower pleural load with the gravity gradient, the cavity wall or the compression limit. PhysicsNeMo provides the models and the training; MONAI the image side; MONAI Physio is a reference (training structure, Slicer integration, possibly its lung shape model), not a dependency.
 
 MONAI pitfall: MONAI's image metadata uses an **RAS** affine by default (ITK reader with `affine_lps_to_ras=True`), while every `eurelaps_lung` surface is **LPS**. Convert explicitly, and write surfaces with `eurelaps_lung.data_io.write_surface(..., "LPS")`, which records the space in the file header.
 
 ---
 
-## 14. Environment and dependencies
+## 14. Two repositories, environment and dependencies
 
-- A **new conda env** on the server (`lunggnn`), not `lungfem` (keep the FEM environment stable): Python ≥ 3.11, torch (CUDA build matching the driver: check `nvidia-smi`; MONAI Physio needs CUDA ≥ 12.8 and torch 2.11, only if it is installed), `torch_geometric`, `monai` (+ `nibabel`, `itk` or `SimpleITK`), `pyarrow` (parquet index), `eurelaps-lung` editable with the server extras (the generator needs the FEM: GetFEM is not needed, the torch core is; Netgen, VTK, pyacvd for `prepare`).
+### 14.1 `lung_collapse` and `eurelaps-gnn` (user, 2026-12-11)
+
+A new repository that **depends on** `eurelaps_lung`, not a fork (the same scheme as the Slicer extension `SlicerEurelapsLung`). A fork would copy the FEM, and the two copies would drift: the training data would no longer be the calibrated model that Slicer runs, the physics loss would no longer match the data, the comparison with the cohort fits would lose its meaning.
+
+| Repository | Owns | Does not |
+|---|---|---|
+| `lung_collapse` (`eurelaps_lung`) | the FEM, the calibration, the rules, the prediction, **the torch physics of section 8** (`fem/torch_physics.py`) | anything about networks |
+| `eurelaps-gnn` | data preparation of the public lungs, generator, features, models (PhysicsNeMo), training, evaluation, inference, inverse | modify the FEM: it imports `eurelaps_lung` |
+
+Link:
+
+```toml
+# eurelaps-gnn/pyproject.toml: pinned to a tag of lung_collapse (reproducible)
+dependencies = ["eurelaps-lung[torch] @ git+https://github.com/edoardoedr/lung_collapse@v0.5.0", ...]
+```
+
+```bash
+# while developing both: editable install of the local clone (overrides the pin in that env)
+pip install -e ../lung_collapse[torch]
+```
+
+- A change the GNN needs in the FEM: made in `lung_collapse` (with its tests and docs), released as a new tag (`v0.5.0`, ...), then the pin in `eurelaps-gnn` is bumped.
+- Each checkpoint, buffer shard and prepared lung records `eurelaps_lung.__version__` (and the git commit when editable); the GNN code refuses to mix shards of different FEM versions unless told to.
+- Private GitHub repository: on the server the `git+https` install needs a token or an SSH key (`git+ssh://git@github.com/...`); otherwise clone and install editable.
+- A physics experiment that must not enter the main model (e.g. lobes with sliding fissures): a branch of `lung_collapse`, pinned by commit, not a fork.
+
+### 14.2 Environment
+
+- A **new conda env** on the server (`lunggnn`), not `lungfem` (keep the FEM environment stable): Python ≥ 3.11, torch (CUDA build matching the driver: check `nvidia-smi`; MONAI Physio needs CUDA ≥ 12.8 and torch 2.11, only if it is installed), `nvidia-physicsnemo` (pinned; its torch / CUDA requirements decide the torch version), `torch_geometric` (the version PhysicsNeMo asks for), `neuraloperator` (GINO), `monai` (+ `nibabel`, `itk` or `SimpleITK`), `pyarrow` (parquet index), `eurelaps-lung` editable with the server extras (the generator needs the FEM: GetFEM is not needed, the torch core is; Netgen, VTK, pyacvd for `prepare`).
 - The generator can also stay in `lungfem` (it only needs `eurelaps_lung`) and write the buffer that the `lunggnn` training reads: the simplest split if the environments conflict.
 - Nothing on the Mac outside `lungct` (CLAUDE.md); training on the server.
 
@@ -532,12 +615,17 @@ MONAI pitfall: MONAI's image metadata uses an **RAS** affine by default (ITK rea
 
 ```
 eurelaps-gnn/
-  pyproject.toml                  # depends on eurelaps-lung (pinned version), torch, torch_geometric (optional), monai (optional)
-  configs/
-    prepare.yaml                  # datasets, paths, emphysema rule, mesh settings (= the calibration's)
-    sampling.yaml                 # section 4.3 distributions
-    train_exp1.yaml, train_exp2.yaml, train_exp3.yaml
+  pyproject.toml                  # depends on eurelaps-lung (git tag) and nvidia-physicsnemo (pinned), torch, torch_geometric; neuraloperator, monai (optional)
+  main_prepare.py, main_generate.py, main_train.py, main_evaluate.py, main_infer.py   # --config FILE [--set key=value ...]
+  configs/                        # JSON, section 15b
+    README.md                     # every key with meaning and range (as configs/README.md of lung_collapse)
+    datasets/<dataset>.json
+    lungs/<lung_id>.json          # written by main_prepare.py: eurelaps_lung configs, one per lung
+    generate.json
+    train/exp1_data.json, exp2_data_phys.json, exp3_phys.json, exp4_gino.json, ...
+    evaluate.json
   eurelaps_gnn/
+    config.py                     # schema (dataclasses) and loader, same conventions as eurelaps_lung/config.py
     prepare/
       export_surfaces.py          # labelmaps -> LPS surfaces (MONAI / SimpleITK + VTK)
       run_pipeline.py             # eurelaps_lung steps ct, geometry, hilum, fem_setup per lung + prepare_report.json
@@ -551,21 +639,95 @@ eurelaps-gnn/
       dataset.py                  # buffer -> Data(x, edge_attr, edge_index, y, masks); mirror augmentation
       normalisation.py
     models/
-      mgn.py                      # section 6.2 (+ multiscale / FiLM variants later)
-    physics/
-      wall.py                     # section 8.1 (torch B-spline field, penalty)
-      barrier.py                  # section 8.2
-      residual.py                 # TorchFEM + wall + barrier + body; Jacobi scaling (section 7.2)
+      wrapper.py                  # common interface: features in, U out (normalisation, hard clamp); hides PhysicsNeMo's graph type
+      mgn.py                      # PhysicsNeMo MeshGraphNet / BiStrideMeshGraphNet (section 6.2)
+      mgn_torch.py                # plain torch MeshGraphNet (6.2b) + converter of the PhysicsNeMo weights
+      gino.py                     # neuraloperator GINO on the wall_grid signed distance (7.4)
+      transolver.py, deeponet.py  # PhysicsNeMo (7.4)
+    losses.py                     # data loss; physics loss = eurelaps_lung.fem.torch_physics.CollapseResidual (section 8), Jacobi-scaled
     train.py                      # experiments 1-3 (loss weights from the config)
     evaluate.py                   # section 12 (uses eurelaps_lung.fem.results.target_errors)
     infer.py                      # section 10 (same API as eurelaps_lung.predict.run)
     inverse.py                    # section 11
   tests/
+    test_config.py                # unknown keys refused, _ comments, --set overrides, config_used written
     test_features_vs_loadmodel.py
-    test_residual_at_fem_solution.py
     test_mirror.py
     test_solver_reuse.py
 ```
+
+(The residual-at-FEM-solution test lives in `lung_collapse`: `tests/test_torch_physics.py`, section 8.)
+
+---
+
+## 15b. Configs (JSON, the conventions of `lung_collapse`)
+
+The user works with config files: every entry point takes `--config FILE` and `--set key=value` overrides, as `main_fit.py` / `main_predict.py`. Same rules as `eurelaps_lung/config.py`:
+
+- JSON; a schema of dataclasses in `eurelaps_gnn/config.py`; **unknown keys raise an error**; keys starting with `_` are comments;
+- paths relative to the JSON file;
+- `--set section.key=value` (value parsed as JSON, else a string): reuse `eurelaps_lung.config.apply_overrides`;
+- every run writes `config_used_<name>.json` (the config with the overrides) next to its outputs, and the `eurelaps_lung` version;
+- a new or changed key goes in `config.py`, `configs/README.md` and, if user-visible, `README.md`.
+
+**Per-lung configs are `eurelaps_lung` configs.** `main_prepare.py` writes `configs/lungs/<lung_id>.json` from `eurelaps_lung.predict.default_config()` (the calibrated model) filled with the lung's inputs, `output_dir`, `physics.emphysema`: the same format as the cohort's `configs/<p>.json`, so any lung can also be run by hand with `main_predict.py --config configs/lungs/<lung_id>.json --collapse 50` of `lung_collapse`. The generator only adds `--set` overrides (gravity, E, q0, ν) to them, never edits them.
+
+Examples (keys to be finalised in `configs/README.md`):
+
+```json
+// configs/datasets/<dataset>.json
+{
+  "_comment": "one public dataset: where the CTs and labelmaps are, which label is what",
+  "name": "<dataset>",
+  "root": "/home/jovyan/Dataset_Lungs/public/<dataset>",
+  "ct_glob": "*/ct.nii.gz",
+  "labels": {"lung_left": 1, "lung_right": 2, "airways": 3, "arteries": 4, "veins": 5,
+             "lobes": {"LUL": 10, "LLL": 11, "RUL": 12, "RML": 13, "RLL": 14}},
+  "space": "LPS",
+  "position": "supine",
+  "emphysema": {"rule": "laa_threshold", "laa_percent": 10.0},
+  "output_dir": "/home/jovyan/Dataset_Lungs/GNN/lungs"
+}
+```
+
+```json
+// configs/generate.json
+{
+  "lungs": "configs/lungs/*.json",
+  "buffer_dir": "/home/jovyan/Dataset_Lungs/GNN/buffer",
+  "workers": 4,
+  "frames": 10,
+  "max_solve_s": 60,
+  "seed": 0,
+  "sampling": {
+    "collapse_percent": {"dist": "uniform", "range": [15, 90]},
+    "E": {"dist": "rule_lognormal", "sd_log10": 0.18, "clip_Pa": [160, 16000]},
+    "q0": {"dist": "rule_lognormal", "sd_log10": 0.15},
+    "reference": "supine",
+    "collapse_position": {"mixture": [["supine", 0.5], ["lateral_up", 0.3], ["cone30", 0.2]],
+                          "tilt_x_deg": [-20, 20]},
+    "turn": {"inflated": 0.8, "collapsing": 0.2},
+    "nu": 0.30
+  }
+}
+```
+
+```json
+// configs/train/exp2_data_phys.json
+{
+  "run_name": "exp2_mgn",
+  "buffer_dir": "/home/jovyan/Dataset_Lungs/GNN/buffer",
+  "split": {"val_fraction": 0.15, "seed": 0, "test_configs": "<lung_collapse>/configs/*.json"},
+  "model": {"type": "physicsnemo_mgn", "hidden": 128, "blocks": 15, "aggregation": "sum"},
+  "features": {"version": 1, "mirror": true},
+  "loss": {"data": 1.0, "physics": 0.1, "surface_weight": 2.0, "scale_mm": 10.0},
+  "optim": {"lr": 1e-4, "lr_final": 1e-6, "batch_graphs": 16, "epochs": 200, "clip": 1.0},
+  "device": "cuda",
+  "output_dir": "/home/jovyan/Dataset_Lungs/GNN/runs"
+}
+```
+
+(JSON has no comments: the `// file` lines above only name the file; in the files use `_comment` keys.)
 
 ---
 
@@ -573,16 +735,18 @@ eurelaps-gnn/
 
 | # | Milestone | Done when |
 |---|---|---|
-| M0 | Decisions: datasets, emphysema rule, sampling ranges, where the torch physics lives | written in this file / NEXT.md |
+| M0 | Decisions: datasets, emphysema rule, sampling ranges, test protocol, PhysicsNeMo version / environment | written in this file / NEXT.md |
+| M0b | `eurelaps_lung` 0.5.0: `fem/torch_physics.py` + `tests/test_torch_physics.py` (in `lung_collapse`), tag `v0.5.0` | **code and tests done 2026-12-11** (Mac env `lungfem`, section 8); release / tag pending |
 | M1 | `prepare` on 5 public lungs (10 lungs with both sides) | pipeline passes; `ct` values plausible; node counts ~1000–2000; one solve converges per lung |
 | M2 | Generator | a reused solver gives the same U as a fresh one (≤ 1e-8 mm); 1000 runs; failure table; throughput measured |
 | M3 | Features | `features.py` q per triangle and body force equal `LoadModel` (`level.q_tri`, `body_direction · body`) to 1e-12 on 50 samples, all positions and both turns; mirror test (mirrored sample = solve of the mirrored problem, ≤ 1e-6 mm on one case) |
-| M4 | Torch physics | residual at FEM solutions ≲ 1e-6 relative (section 8.4), with contact, barrier active and body force |
+| M4 | Physics loss in `eurelaps-gnn` (`losses.py` on `CollapseResidual`) | on buffer samples the physics loss of the FEM's own U is at the M0b level; Jacobi scaling gives residuals in mm |
 | M5 | Experiment 1 | validation nodal error and collapse % error reported; decision on multiscale / more blocks |
 | M6 | Experiments 2 and 3 | same table; λ_phys sweep |
+| M6b | Experiment 4: GINO, Transolver, DeepONet against the MGN | same table + time, memory, learning curve against the number of training lungs |
 | M7 | Test on the 16 patients | section 12 tables, against FEM and reality; in analysis/results.md of this repository |
 | M8 | Inverse with the GNN (section 11 A, then B) | q0 and E per patient vs `fitE_on003`; leave-one-out vs `loo_on003` |
-| M9 | Inference API + Slicer option | `infer.run` with the API of `predict.run`; timing |
+| M9 | Inference API + Slicer option | `infer.run` with the API of `predict.run`; the chosen model in plain torch (converted weights, same output as PhysicsNeMo to float precision) or exported; timing |
 
 ---
 
