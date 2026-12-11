@@ -123,6 +123,41 @@ def test_turn():
     return "supine identical in both modes; lateral / prone turned inflated = the collapse position's gradient, no body force"
 
 
+def test_gravity_terms():
+    """load.gravity_terms + config.released_direction (shared with the GNN features) = what LoadModel uses,
+    and bit for bit the formula LoadModel had inline before the extraction (2026-12-11), for the named
+    positions, both turns and an arbitrary direction; the load q = q0 + s_g hn of the level."""
+    p = W.problem()
+    if p is None:
+        return "skipped"
+    from eurelaps_lung.config import released_direction
+    from eurelaps_lung.fem.geometry import tri_geometry
+    from eurelaps_lung.fem.load import gravity_terms
+    C, _, area = tri_geometry(p.reference, p.tris)
+    free = ~np.asarray(p.clamped_tri, bool)
+    cases = [{"reference": "supine", "collapse": "supine"},
+             {"reference": "supine", "collapse": "left_lateral"},
+             {"reference": "supine", "collapse": "prone", "turn": "collapsing"},
+             {"reference": "supine", "collapse": [0.3, 0.9, -0.2], "turn": "collapsing"},
+             {"reference": "supine", "collapse": [0.3, 0.9, -0.2], "turn": "inflated"}]
+    for g in cases:
+        q, body, d, m = gravity_load(p, g)
+        ph = m.ph.gravity
+        eA = released_direction(ph["reference"], ph["collapse"], ph["turn"])
+        hn, L, bd = gravity_terms(C, area, free, eA, ph["collapse"])
+        # the formula of LoadModel before the extraction
+        a, b = np.array(ph["gradient"]), np.array(ph["collapse"])
+        h = -C @ a
+        h = h - np.average(h[free], weights=area[free])
+        L0 = float(np.ptp(h[free]))
+        assert np.array_equal(hn, np.where(free, h / L0, 0.0)) and L == L0 and np.array_equal(bd, (b - a) / L0), g
+        assert np.array_equal(hn, m.hn) and L == m.extent and np.array_equal(bd, m.body_direction), g
+        s = m.slope_of_E(1000.0)
+        assert np.allclose(q[free], 0.4 + s * hn[free], rtol=0, atol=1e-15), g
+        assert body == (s if m.has_body else 0.0), g
+    return "%d cases: LoadModel = gravity_terms = the former formula, bit for bit" % len(cases)
+
+
 def test_forward_volume_ratio():
     """Forward run to a given volume ratio, then the same q0 given directly."""
     cfg = config(['physics.collapse={"volume_ratio":0.8}', "run_name=vol80"])
