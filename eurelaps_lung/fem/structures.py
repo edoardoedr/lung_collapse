@@ -4,7 +4,7 @@ place where a run learns which structure is given, with which material, and what
 A structure is a closed surface exported from its segment, inputs.<name>, in the inflated lung, with a
 material, physics.materials.<name>:
   "parenchyma" (default)  passive: the mechanics is the lung's, the mesh unchanged (model fast, as validated)
-  {name, E_Pa, nu, params} a material of its own: the mesh refined around the structure and its tetrahedra
+  {name, E_Pa | E_ratio, nu, params} a material of its own: the mesh refined around the structure and its tetrahedra
                           tagged (fem_setup, structure_grid.py), the torch core gives them that material
                           (model accurate: some given structure has a material of its own)
 Either way the structure is carried by the FEM displacement and written with each run (tumour.py): a compact
@@ -133,11 +133,12 @@ def setup_mismatch(cfg):
 def solver_materials(cfg):
     """The cores' option structure_materials: {label: {material, material_params, E_ratio, nu}} of the given
     structures with a material of their own. The cores work with E = 1 (q = p / E): a structure's stiffness
-    is its E over the parenchyma's."""
+    is its E over the parenchyma's: E_ratio as given, or E_Pa over the parenchyma's E (then E is fixed)."""
     E = cfg.physics.E_Pa
     out = {}
     for name, m in cfg.own_materials.items():
-        out[label_of(name)] = dict(material=m["name"], material_params=m["params"], E_ratio=m["E_Pa"] / E.value,
+        ratio = m["E_ratio"] if "E_ratio" in m else m["E_Pa"] / E.value
+        out[label_of(name)] = dict(material=m["name"], material_params=m["params"], E_ratio=ratio,
                                    nu=m["nu"])
     return out
 
@@ -186,6 +187,8 @@ def write_state(cfg, problem, state, out):
         if info is None:
             continue
         m = cfg.physics.materials[name]
+        if isinstance(m, dict) and "E_ratio" in m and (state.get("physics") or {}).get("E_Pa") is not None:
+            m = dict(m, E_Pa=m["E_ratio"] * state["physics"]["E_Pa"])     # at the run's E
         res[name] = dict(info, source=str(cfg.inside[name]), material=m)
         if m != PARENCHYMA and len(lab) == len(problem.tets):
             res[name]["tets"] = int((lab == label_of(name)).sum())

@@ -74,6 +74,35 @@ def test_config():
     return "passive = fast; own material = accurate, setup_accurate, ratios 5/50/10/8 on labels 1-4; bad keys refused"
 
 
+def test_ratio_materials():
+    """E_ratio (times the parenchyma's E) instead of E_Pa: the core's ratio is the one given, whatever E,
+    and E can be fitted; E_Pa and E_ratio together (or neither) are refused; E fitted with one absolute E
+    among them is still refused."""
+    from eurelaps_lung.fem.structures import solver_materials
+    ratio = {"airways": {"E_ratio": 50.0, "nu": 0.45}, "veins": {"E_ratio": 10.0, "nu": 0.4}}
+    inputs = {"airways": "a.vtk", "veins": "c.vtk"}
+    free = {"fit": True, "init": 1000.0, "bounds": [100, 10000]}
+    for E in (300.0, 4000.0, free):
+        c = cfg(inputs, ratio, E=E)
+        assert c.model == "accurate" and set(c.fem_setup.structures) == {"airways", "veins"}
+        sm = solver_materials(c)
+        assert {k: (v["E_ratio"], v["nu"]) for k, v in sm.items()} == {2: (50.0, 0.45), 4: (10.0, 0.4)}, sm
+    assert cfg(inputs, ratio, E=free).physics.E_Pa.fit
+    for mats in ({"veins": {"E_Pa": 1e4, "E_ratio": 10.0, "nu": 0.4}}, {"veins": {"nu": 0.4}},
+                 {"veins": {"E_ratio": -1.0, "nu": 0.4}}):
+        try:
+            cfg(inputs, mats)
+            raise AssertionError("accepted %s" % mats)
+        except ValueError:
+            pass
+    try:
+        cfg(inputs, dict(ratio, veins={"E_Pa": 1e4, "nu": 0.4}), E=free)
+        raise AssertionError("E fitted with an absolute E accepted")
+    except NotImplementedError as e:
+        assert "veins" in str(e) and "airways" not in str(e)
+    return "E_ratio kept at any E and with E fitted; E_Pa + E_ratio, neither, negative refused; absolute E still blocks the E fit"
+
+
 def test_predict_overrides():
     """predict: fast keeps the structures passive; accurate gives the placeholders (or the materials given,
     "parenchyma" kept passive) to the structures given."""

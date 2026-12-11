@@ -245,7 +245,7 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     surface file} inside the lung (tumour= is the same as structures={"tumour": ...}), carried through the
     collapse (fem/structures.py). model: "fast" (default): they are passive, the lung's mechanics as
     validated; "accurate": each with a material of its own, the mesh refined around them:
-    materials = {structure: {"E_Pa", "nu"[, "name"]} or "parenchyma"}, default STRUCTURE_MATERIALS
+    materials = {structure: {"E_Pa" or "E_ratio", "nu"[, "name"]} or "parenchyma"}, default STRUCTURE_MATERIALS
     (placeholders until the literature values)."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")

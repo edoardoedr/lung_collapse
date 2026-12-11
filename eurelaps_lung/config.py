@@ -360,19 +360,23 @@ def resolve_barrier(physics):
 
 
 def _material(raw, name):
-    """A structure's material: "parenchyma", or its own {name, E_Pa (absolute, Pa), nu, params}."""
+    """A structure's material: "parenchyma", or its own {name, E_Pa (absolute, Pa) | E_ratio (times the
+    parenchyma's E), nu, params}. With E_ratio the structure's stiffness relative to the parenchyma is fixed,
+    so E can be fitted; with E_Pa it changes with E, so E must be fixed."""
     if raw == PARENCHYMA:
         return PARENCHYMA
     if not isinstance(raw, dict):
-        raise ValueError("physics.materials.%s: \"parenchyma\" (passive) or {\"name\": \"neo_hookean\", \"E_Pa\": ..., "
-                         "\"nu\": ...}" % name)
-    m = _clean(raw, "physics.materials." + name, ("name", "E_Pa", "nu", "params"))
-    if "E_Pa" not in m or "nu" not in m:
-        raise ValueError("physics.materials.%s needs E_Pa (absolute, Pa) and nu" % name)
-    E, nu = float(m["E_Pa"]), float(m["nu"])
+        raise ValueError("physics.materials.%s: \"parenchyma\" (passive) or {\"name\": \"neo_hookean\", \"E_Pa\" or "
+                         "\"E_ratio\": ..., \"nu\": ...}" % name)
+    m = _clean(raw, "physics.materials." + name, ("name", "E_Pa", "E_ratio", "nu", "params"))
+    if ("E_Pa" in m) == ("E_ratio" in m) or "nu" not in m:
+        raise ValueError("physics.materials.%s needs nu and one of E_Pa (absolute, Pa) or E_ratio (times the "
+                         "parenchyma's E)" % name)
+    key = "E_Pa" if "E_Pa" in m else "E_ratio"
+    E, nu = float(m[key]), float(m["nu"])
     if E <= 0 or not 0.0 <= nu < 0.5:
-        raise ValueError("physics.materials.%s: E_Pa > 0 and 0 <= nu < 0.5" % name)
-    return dict(name=m.get("name", "neo_hookean"), E_Pa=E, nu=nu, params=dict(m.get("params", {})))
+        raise ValueError("physics.materials.%s: %s > 0 and 0 <= nu < 0.5" % (name, key))
+    return {"name": m.get("name", "neo_hookean"), key: E, "nu": nu, "params": dict(m.get("params", {}))}
 
 
 def _materials(raw, p):
@@ -683,7 +687,7 @@ def load_config(source, overrides=None, base_dir=None):
 
     if "model" in raw:
         raise ValueError("model: no longer a key (0.5.0): the model is accurate when a structure (inputs.<structure>) "
-                         "has a material of its own (physics.materials.<structure>: {\"E_Pa\", \"nu\"})")
+                         "has a material of its own (physics.materials.<structure>: {\"E_Pa\" or \"E_ratio\", \"nu\"})")
     if "trees" in (raw["inputs"] or {}):
         raise ValueError("inputs.trees: the trees are structures like the tumour (0.5.0): inputs.airways, "
                          "inputs.arteries, inputs.veins")
@@ -748,10 +752,11 @@ def load_config(source, overrides=None, base_dir=None):
         if not 0 < fem_setup.structures_min_mm <= fem_setup.structures_max_mm or fem_setup.structures_voxel_mm <= 0 \
                 or fem_setup.structures_compact_elements <= 0:
             raise ValueError("fem_setup.structures: 0 < min_mm <= max_mm, voxel_mm > 0, compact_elements > 0")
-        if physics.E_Pa is not None and physics.E_Pa.fit:
-            raise NotImplementedError("E fitted with structures of their own material (%s): their E is absolute, so "
-                                      "their stiffness relative to the parenchyma changes with E (not implemented "
-                                      "yet); fix E" % ", ".join(own))
+        absolute = [k for k in own if "E_Pa" in physics.materials[k]]
+        if physics.E_Pa is not None and physics.E_Pa.fit and absolute:
+            raise NotImplementedError("E fitted with structures of absolute E (%s): their stiffness relative to the "
+                                      "parenchyma changes with E (not implemented yet); fix E, or give them "
+                                      "E_ratio (times the parenchyma's E) instead of E_Pa" % ", ".join(absolute))
         fem_setup.structures = own
         fem_setup.workdir = output_dir / "fem" / "setup_accurate"
     if physics.regions and fem_setup.regions is None:
