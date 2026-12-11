@@ -1,6 +1,6 @@
 # GNN surrogate of the lung-collapse FEM: implementation plan
 
-Plan for a **separate repository** (working name `eurelaps-gnn`) that trains a graph neural network to reproduce the forward FEM model of this repository (`eurelaps_lung` ≥ 0.5.0, the first with `fem/torch_physics.py`) and then uses it on the real patients. Decisions taken with the user on 2026-12-09/11 (NEXT.md, "Towards the GNN"); the open points are marked **[decide]**.
+Plan for a **separate repository** (`Lung_GNN`, package `eurelaps_gnn`, distribution `eurelaps-gnn`; implementation started 2026-12-11: its NEXT.md has the status, its CLAUDE.md the implementation notes) that trains a graph neural network to reproduce the forward FEM model of this repository (`eurelaps_lung` ≥ 0.5.0, the first with `fem/torch_physics.py`) and then uses it on the real patients. Decisions taken with the user on 2026-12-09/11 (NEXT.md, "Towards the GNN"); the open points are marked **[decide]**.
 
 Contents:
 1. Goal and principle
@@ -604,6 +604,7 @@ Without them, `TorchFEM.residual` is not zero at a FEM solution where the lung t
   - `barrier_floor`: for losses, `J − φ` clamped from below so that the barrier stays finite (the FEM rejects J ≤ φ).
 - Only the wall as a smooth field (`wall_update: "potential"`); `"outer"` is refused (a linearisation held by the solver).
 - `tests/test_torch_physics.py` (Mac env `lungfem`, karl04 of campaign v3): residual = the torch core's `_assemble_at` to 1e-14 at three states (barrier inactive / thousands of active tets, wall in contact) and away from them, body force, autograd derivative = the core's tangent to 4e-14, B-spline = `WallField` to 1e-15, barrier = `nodal.barrier_terms` to 1e-14, `from_config`; at the FEM solutions the free residual is 6e-10 to 2e-7 of the pressure forces (the Newton tolerance).
+- **float32 fixes (2026-12-11, found by the GNN's loss tests):** `TorchFEM` below float64 stores X relative to its centre, and `CollapseResidual` passed those coordinates to the wall field with its absolute origin (wall forces 1e6 off): the field's origin now moves with the centre; and the clamp of the grid coordinate rounded to the last cell's end in float32, so the stencil left the grid: the cell index is clamped too. float64 unchanged. Tests `test_float32` (every term vs float64: 1e-5 of the largest pressure force, 1e-3 for the steep wall and barrier) and `test_wall_field_out_of_grid`.
 - `torch` imported at the top of `torch_physics.py` is fine (like `torch_solver.py`): no prediction module imports it (`tests/test_predict.py` checks).
 
 ### 8.1 What the terms are (for reference)
@@ -838,12 +839,14 @@ class Batch:                      # several samples, graphs concatenated (data/c
     ptr: Tensor
     clamped: Tensor; free: Tensor; surface: Tensor      # (N,) masks
     y: Tensor | None              # (N, 3) targets, or None
-    samples: list[Sample]         # per graph: for the physics loss and the metrics
+    graphs: list[GraphInfo]       # per graph: key (lung_id, mirrored), load, q per triangle, body force
+                                  # (as implemented: not the Samples, whose static arrays would cross the
+                                  # DataLoader's process boundary with every batch)
     globals: Tensor               # (B, C_glob) the load per graph (models with FiLM / DeepONet branch)
     def split(self, t) -> list[Tensor]                  # a node tensor per graph (ptr)
 ```
 
-The physics loss and the metrics work **per graph** (each lung has its own mesh and its own `CollapseResidual`, cached in `LungStatic`): `for s, U_g in zip(batch.samples, batch.split(U))`. A batch of 16 graphs of ~1200 nodes is 16 small residuals: fine.
+The physics loss and the metrics work **per graph** (each lung has its own mesh and its own `CollapseResidual`, cached in the main process's `StaticStore`): `for info, U_g in zip(batch.graphs, batch.split(U))`, `store.residual(info.key, device, dtype)`. A graph with an inverted tet (J ≤ 0: `J^-2/3` is NaN) is skipped by the physics residual and counted; the admissibility term brings it back. A batch of 16 graphs of ~1200 nodes is 16 small residuals: fine.
 
 ### 15.3 Registries: models, losses, metrics
 
@@ -1138,13 +1141,13 @@ Note the **data source** of experiment 3: physics-only training needs no FEM sol
 | # | Milestone | Done when |
 |---|---|---|
 | M0 | Decisions: datasets, mesh size (3.1), emphysema rule, sampling ranges, test protocol, PhysicsNeMo version / environment (`gravity_terms` in `eurelaps_lung`: decided and done 2026-12-11) | written in this file / NEXT.md |
-| M0a | Skeleton of `eurelaps-gnn`: `config.py` (+ `extends`, `--set` with list indices), `registry.py`, `types.py`, `versions.py`, `runner.py`, `main_*.py` stubs; contract tests for models / losses running on a dummy model and a dummy loss | `test_config.py`, `test_registry.py`, `test_models.py`, `test_losses.py` pass with the dummies |
+| M0a | Skeleton of `eurelaps-gnn`: `config.py` (+ `extends`, `--set` with list indices), `registry.py`, `types.py`, `versions.py`, `runner.py`, `main_*.py` stubs; contract tests for models / losses running on a dummy model and a dummy loss | **done 2026-12-11** (with the real components instead of dummies: Lung_GNN/NEXT.md) |
 | M0b | `eurelaps_lung` 0.5.0: `fem/torch_physics.py` + `tests/test_torch_physics.py` (in `lung_collapse`), tag `v0.5.0` | **code and tests done 2026-12-11** (Mac env `lungfem`, section 8); release / tag pending |
 | M1 | `prepare` on 5 public lungs (10 lungs with both sides) | pipeline passes; `ct` values plausible; node counts ~1000–2000; one solve converges per lung |
-| M2 | Generator and cache | a reused solver gives the same U as a fresh one (≤ 1e-8 mm) and as `main_predict.py` with the `--show` overrides of the run; 1000 runs; failure table; throughput measured, alone and beside a training on the same GPU; two writers on one cache never solve the same seed; a killed worker leaves no partial file; a restart reuses the cache |
-| M2b | Dataset and DataLoader (section 5b) | `main_train.py` with a dummy model on `online`: warm-up, refresh between epochs (new runs reach the sampler), fixed validation set, lung balance of the draws, `cache` source with `until` gives the same batches twice |
-| M3 | Features (`FeatureSpec` v1) | `features.py` q per triangle and body force equal `LoadModel` (`level.q_tri`, `body_direction · body`) to 1e-12 on 50 samples, all positions and both turns; mirror test (mirrored sample = solve of the mirrored problem, ≤ 1e-6 mm on one case) |
-| M4 | Losses `data_mse`, `physics_residual`, `admissibility` (registered, contract tests) | on cached FEM samples the physics loss of the FEM's own U is at the M0b level, in float64 and float32; Jacobi scaling gives residuals in mm |
+| M2 | Generator and cache | a reused solver gives the same U as a fresh one (≤ 1e-8 mm) and as `main_predict.py` with the `--show` overrides of the run; 1000 runs; failure table; throughput measured, alone and beside a training on the same GPU; two writers on one cache never solve the same seed; a killed worker leaves no partial file; a restart reuses the cache | **on the Mac 2026-12-11** (karl04: reused = fresh exactly, two processes, reuse rules); server throughput and the `--show` check against `main_predict.py` pending |
+| M2b | Dataset and DataLoader (section 5b) | `main_train.py` with a dummy model on `online`: warm-up, refresh between epochs (new runs reach the sampler), fixed validation set, lung balance of the draws, `cache` source with `until` gives the same batches twice | **done on the Mac 2026-12-11** (online / cache / loads, resume) |
+| M3 | Features (`FeatureSpec` v1) | `features.py` q per triangle and body force equal `LoadModel` (`level.q_tri`, `body_direction · body`) to 1e-12 on 50 samples, all positions and both turns; mirror test (mirrored sample = solve of the mirrored problem, ≤ 1e-6 mm on one case) | **done 2026-12-11**: bit for bit on 6 cases; the mirrored frame's residual = the original's |
+| M4 | Losses `data_mse`, `physics_residual`, `admissibility` (registered, contract tests) | on cached FEM samples the physics loss of the FEM's own U is at the M0b level, in float64 and float32; Jacobi scaling gives residuals in mm | **done 2026-12-11**: 9.7e-7 mm (float64), 1.3e-6 mm (float32, after two float32 fixes of `torch_physics`: section 8) |
 | M5 | Experiment 1 | validation nodal error and collapse % error reported (patients / lungs / runs / frames given); learning curve on the patients; mirror ablation; decision on multiscale / more blocks |
 | M6 | Experiments 2 and 3 | same table; λ_phys sweep |
 | M6b | Experiment 4: GINO, Transolver, DeepONet against the MGN | same table + time, memory, learning curve against the number of training lungs |

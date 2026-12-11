@@ -81,7 +81,7 @@ class TorchWallField:
         (the FEM rejects them: see inside())."""
         t = self._t(x)
         t = torch.minimum(torch.clamp(t, min=1.0), (self.n - 2.0) - 1e-9)
-        i = torch.floor(t.detach()).long()
+        i = torch.minimum(torch.floor(t.detach()).long(), self.n - 3)   # in float32 the clamp above can round to n - 2
         f = t - i
         o = torch.arange(-1, 3, device=self.device)
         ix, iy, iz = (i[:, k, None] + o for k in range(3))                              # (N, 4) each
@@ -144,7 +144,12 @@ class CollapseResidual:
             if o["wall_update"] != "potential":
                 raise NotImplementedError("torch_physics: only the wall as a smooth field (wall_update "
                                           "'potential'); 'outer' is a linearisation held by the solver")
-            self.wall = TorchWallField.from_problem(problem, device, self.dtype)
+            if not problem.has_wall_field:
+                raise ValueError("the problem has no wall field (fem_setup.wall.grid_mm, or scripts/add_wall_field.py)")
+            # TorchFEM below float64 stores X relative to its centre: the field's origin moves with it
+            shift = X.mean(axis=0) if self.dtype != torch.float64 else np.zeros(3)
+            self.wall = TorchWallField(problem.wall_grid, np.asarray(problem.wall_origin, float) - shift,
+                                       float(problem.wall_spacing), device, self.dtype)
             a = np.zeros(self.n)
             act = ~clamped
             np.add.at(a, faces[act].ravel(), np.repeat(area0[act] / 3.0, 3))

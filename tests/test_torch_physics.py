@@ -92,6 +92,29 @@ def test_residual_equals_core():
     return "; ".join(out)
 
 
+def test_float32():
+    """float32 (the GNN's training dtype) against float64 at the FEM states, every term (the wall field in
+    float32 once read centred coordinates against its absolute origin: wall forces 1e6 off)."""
+    if _skip():
+        return "skipped"
+    from eurelaps_lung.fem.torch_physics import CollapseResidual
+    out = []
+    for name in RUNS:
+        _, res, U, args = _pair(name)
+        res32 = CollapseResidual(_problem(), res.options, sign=1.0, dtype="float32")
+        P64 = res.parts(torch.as_tensor(U), *args)
+        P32 = res32.parts(torch.as_tensor(U, dtype=torch.float32), *args)
+        scale = float(P64["pressure"].abs().max())
+        err = {k: float((P32[k].double() - P64[k]).abs().max()) / scale for k in P64}
+        # the wall (k / eps) and the barrier (1 / (J - phi)) are steep: their float32 rounding is amplified
+        assert all(e < (1e-3 if k in ("wall", "barrier") else 1e-5) for k, e in err.items()), (name, err)
+        d32, d64 = res32.diagnostics(torch.as_tensor(U, dtype=torch.float32)), res.diagnostics(torch.as_tensor(U))
+        assert d32.get("points_out_of_grid") == d64.get("points_out_of_grid") == 0, (d32, d64)
+        out.append("%s wall %.0e, barrier %.0e, others %.0e" % (name, err["wall"], err["barrier"], max(
+            v for k, v in err.items() if k not in ("wall", "barrier"))))
+    return "term error / max pressure force: " + ", ".join(out)
+
+
 def test_residual_away_from_equilibrium():
     if _skip():
         return "skipped"
@@ -164,6 +187,23 @@ def test_wall_field_port():
     assert e_phi < 1e-10 and e_g < 1e-10, (e_phi, e_g)
     assert bool(T.inside(torch.as_tensor(x)).all())
     return "%d points: phi %.0e mm, gradient %.0e" % (len(x), e_phi, e_g)
+
+
+def test_wall_field_out_of_grid():
+    """Points beyond the grid take the field at its border, in float64 and float32 (in float32 the clamp of t
+    rounded to the last cell's end and the stencil left the grid: found by the GNN's physics loss)."""
+    if _skip():
+        return "skipped"
+    from eurelaps_lung.fem.torch_physics import TorchWallField
+    p = _problem()
+    far = np.array([p.wall_origin + 1e4, p.wall_origin - 1e4, p.wall_origin + np.array(p.wall_grid.shape) *
+                    float(p.wall_spacing)])
+    for dt in (torch.float64, torch.float32):
+        T = TorchWallField.from_problem(p, dtype=dt)
+        phi, g = T(torch.as_tensor(far, dtype=dt))
+        assert bool(torch.isfinite(phi).all() and torch.isfinite(g).all()), dt
+        assert not bool(T.inside(torch.as_tensor(far, dtype=dt)).any())
+    return "finite at the border in float64 and float32"
 
 
 def test_barrier_vs_numpy():
