@@ -64,6 +64,7 @@ python scripts/ct_density.py --config configs/<p>.json --ct <file> [--write-conf
 python scripts/predict_cohort.py --configs configs/*.json [--params FILE] [--run pred] [--frames 30] [--jobs 4]   # main_predict.py at each patient's own collapse % (built-in E rule or --params)
 python scripts/qa_segmentation.py [patient ...]   # Mac env lungct: dense voxels in the collapsed lung, tissue between lung and cavity -> results/<p>/qa_segmentation.nrrd
 python scripts/emphysema_map.py [patient ...]   # Mac env lungct: results/<p>/emphysema.nrrd (LAA < -950 HU, both lungs)
+python scripts/trees_to_inflated.py --fem .../FEM_v4_{HD,CZ} [--run fitE_v4] --trees .../centerlines_{HD,CZ}_thalweg_wall_haversack_2026-12 --out .../trees_inflated_fitE_v4 [--vessels rigid|follow] [--margin 6] [--smooth 2] [--patients ...]   # server: trees of the pneumothorax CT -> inflated lung through a fit (rigid: centreline pulled back, cross-section kept); <out>/<p>/<tree>_inflated.vtk, summary.csv
 # Slicer (Mac): PATIENT = "karl08"; p = r"<repo>/scripts/slicer_emphysema.py"; exec(open(p).read(), {"__file__": p, "PATIENT": PATIENT})   # CT + emphysema map
 # Slicer (Mac): PATIENT = "karl23"; p = r"<repo>/scripts/slicer_compare.py"; exec(open(p).read(), {"__file__": p, "PATIENT": PATIENT})   # CT + cavity + real collapsed + fit_final + pred
 python scripts/add_wall_field.py --config configs/<p>.json [--grid 1.5] [--smoothing 3]   # wall field into an existing problem.npz

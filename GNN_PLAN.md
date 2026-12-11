@@ -874,6 +874,8 @@ MODELS, LOSSES, METRICS = Registry("model"), Registry("loss"), Registry("metric"
 
 Each component declares its parameters as a dataclass `Params`, so the config is checked like everything else (unknown key = error) and `configs/README.md` can be generated from them.
 
+A fourth registry, `BALANCERS` (implemented 2026-12-11): adaptive multipliers of the loss terms on top of their weights (`"loss": {"balance": {"type": "relobralo" | "softadapt"}}`), rewritten from PhysicsNeMo-Sym's meta-losses with the same rules and defaults. The optimiser is `"module:Class"` too, so PhysicsNeMo's optimisers need no code. PhysicsNeMo's losses are not used: the physics is the FEM's residual (section 8).
+
 **Model interface** (`models/base.py`):
 
 ```python
