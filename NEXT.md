@@ -8,6 +8,57 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
+- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): Domenico's model accurate (conforming mesh, on his branch, version 0.5.0), the user tries it first (2026-12-11). Below are the pull-back of the trees, the first fits and the alternatives to the conforming mesh.
+- [x] **Pull-back of the trees** (`scripts/trees_to_inflated.py` on main, 2026-12-11; from Domenico's script on his branch).
+  - **Inputs:** the cut trees `centerlines_{HD,CZ}_thalweg_wall_haversack_2026-12/<p>/final_export_{airways,artery,veins}/{clipped_surface,cut_centerline}.vtk`.
+  - **Output:** `trees_inflated_fitE_v4/<p>/<tree>_inflated.vtk`, through the `fitE_v4` fits.
+  - **Fixes against his version:**
+    - the file names without the prefix;
+    - a second, wider tetrahedron search: 6–19 of 40 000 points deep in the lung, up to 44 mm, were dropped with their triangles;
+    - the defaults are now v4.
+  - **Cross-section kept (`--vessels rigid`, default):**
+    - the centreline is pulled back through the fit;
+    - each surface point keeps its offset from the centreline, turned by the local rotation of the inverse deformation (polar decomposition, averaged over 2 mm of centreline, the nearby centreline points blended).
+  - **Why:** mapped as parenchyma (`--vessels follow`, the method before), the vessels inflate with the lung. On patient_2: radius ×1.10–1.32 (median), ×1.6–1.9 (p95), so 1.2–1.7× more stiff section in the model accurate.
+  - **Still to check in Slicer:**
+    - a few stretched triangles at bifurcations or cut ends (patient_2: edge ratio p99 1.9–3.7, max 10 in the airways);
+    - patient_2 keeps only 2.6–5.7 % of the cut trees' points (strong collapse, mostly hilar trunks?): check that it is not a frame problem.
+  - **Known limits:**
+    - the fit misses the real collapsed lung by ~6 mm (ASSD): tree parts outside the fitted lung are extrapolated (≤ `--margin` 6 mm) or dropped;
+    - the rigid section assumes that the vessels are not compressed in the collapse (reasonable for airways and arteries, less for small veins).
+- [ ] **First fits of the model accurate** (user, 2026-12-11), on Domenico's branch with the pulled-back trees, in a new output folder built from scratch: `FEM_v4_vessels_{HD,CZ}/<p>` (all the steps `ct` → `fit`, run `fitq0_vessels`; the v4 folders untouched).
+  - **E fixed per patient** at its `fitE_v4` value, q0 fitted. Reason: his `config.py` refuses E fitted with structures of their own material, because their E is absolute and their ratio to the parenchyma would change with E.
+  - **Structures' E** = ratio × the patient's E: airways 50×, vessels 10× (his placeholders).
+  - **Compare with `fitE_v4`:** q0 / p0, ASSD, collapse %, solve times.
+  - **patient_2** (2026-12-11): its first solve from rest failed with and without the vessels, and also with main's code. The fit at a fixed E had never had to solve the full load from rest: `fitE_v4` arrived there from E 1360, and `loo_v4` used the volume search with halving. Fixed on main by `fit.start_by_volume`: after a failed first solve, the start comes from the volume search, as the forward run does (test `test_fit_start_by_volume`). It must reach Domenico's branch before patient_2 is refitted with the vessels.
+  - **Next:** E as a ratio to the parenchyma in his config, so that E can be fitted with the trees, then the rule; sensitivity to the ratio (3× / 10× / 30×).
+- [ ] **Model fast / accurate: explicit keys instead of an implicit switch** (user, 2026-12-11; to agree with Domenico before his branch is merged into main, when it becomes the package's interface, Slicer included). On his branch "accurate" is inferred from a structure having a material of its own, and that one fact changes three independent things:
+  - **physics:** the structures' materials (`physics.materials`): fine;
+  - **mesh:** the refinement at the structures, in `fem/setup_accurate/`;
+  - **numerics:** `newton_reuse` 0.8 with no cap (`config.ACCURATE_NEWTON_REUSE`), set without the user asking.
+  - **Problems:**
+    - hidden choices: the modified Newton made patient_2's first solve fail on the server GPU (2026-12-11: fail_maxit 12, 217 reused iterations, 460 s), where with cuDSS it barely pays; the fits run with `--set solver.newton_reuse=0`;
+    - comparisons not clean: the vessels change the mesh and the solver too (his karl01 mesh: parenchyma 5.1 mm instead of 3.5, E ~3.5–7 % lower);
+    - no room for other representations, e.g. stiff vessels on the fast mesh (embedded 1D, below).
+  - **Proposal:**
+    - explicit, independent keys:
+      - `physics.materials.<structure>` (as now);
+      - `fem_setup.structures.<structure>.representation`: `passive` | `conforming` (his refined mesh) | later `embedded`;
+      - the solver numerics: from the platform rules (`fem/solvers/device.py`) and what the config writes, never from the model;
+    - "fast" and "accurate" as presets (default files like `predict_default.json`) that fill those keys; `--model fast|accurate` stays for Slicer, and `config_used_*.json` shows everything;
+    - each preset with its own calibration (rule file): the vessels change E, so the accurate model needs its E rule. This needs the structures' E as a ratio to the parenchyma's, so that E can be fitted with them;
+    - the setup folder named from its content (structures + representation + refinement) instead of one `setup_accurate/`, so that variants do not overwrite each other.
+  - Not before the first fits with the vessels (`FEM_v4_vessels`): those run with his branch as it is.
+- [ ] **Alternatives to the conforming mesh** (to discuss with Domenico; his conforming model is the reference for validating them).
+  - **(a) Embedded 1D elements on the centrelines** (preferred):
+    - how: each centreline point tied to its host tetrahedron by barycentric coordinates (no new unknowns, as the pull-back); each segment adds an axial energy E·A/L, later bending E·I from consecutive segments; A and I from the centreline `Radius`, the tube wall for airways and vessels (E_eff ≈ E_wall·2t/r);
+    - pros: the mesh of the fast model (no Netgen refinement, same graph for the GNN, a term added to `torch_physics.py`); a few thousand segments; the ratio is a clean parameter;
+    - to do: extend the CSR sparsity (a segment couples up to 8 nodes);
+    - known effects: the volume counted twice (negligible at high ratio); stresses concentrated at the element scale;
+    - reference: the embedded element method, e.g. Garimella & Kraft 2017 for axonal fibres in the brain;
+    - validation: same trees and ratio on karl01 against the conforming model; target ≤ 1–2 mm on the collapsed surface and the tree displacement.
+  - **(b) Homogenised material per tetrahedron:** the volume fraction of vessel from the raster, anisotropic along the centreline direction (fibre term). Cheap, but smeared at 3.5 mm: for the small branches below the centreline resolution.
+  - **(c) Separate vessel meshes tied by mortar / penalty:** only if the sliding of the bronchovascular bundle turns out to matter.
 - [x] Tumour (0.4.0): its segment as a closed surface (`inputs.tumour`), passive (material = the parenchyma's), tracked through the run and the sequence; `physics.materials` ready for other materials (METHODOLOGY.md 5.1).
 - [x] Slicer extension merged with its branch (tumour input), `physics.materials`, pinned to 0.4.0, surface nodes selectable (extension `main` = its branch).
 - [x] Airways and vessels in the mechanics, first version: `model: "accurate"` (branch, 2026-12-08): `inputs.trees`, mesh refined along them (`fem_setup.trees`, Netgen local size), tetrahedra tagged by centroid, a material per tree (`physics.materials.<tree>`, E absolute), torch core; METHODOLOGY.md 3.4.2, results 5n. **Not merged in main yet**: the points below first (Edoardo and Domenico, 2026-12-09).
