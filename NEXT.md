@@ -8,7 +8,39 @@ Open tasks only. Methods in [METHODOLOGY.md](METHODOLOGY.md), results and the ev
 
 Goal: from the supine CT of a new patient, the collapse in the operating position, to help the surgeon find the tumour early in the collapse. Supine must not change.
 - [x] Collapse position: `physics.gravity.turn` "inflated" (default: turned with the lung inflated, then collapsed) / "collapsing" (before); METHODOLOGY.md 3.3, results 5l.
-- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): to discuss.
+- [ ] Airways and vessels in the mechanics (stiffness per element inside their surfaces): Domenico's model accurate (conforming mesh, on his branch, version 0.5.0), the user tries it first (2026-12-11). Below are the pull-back of the trees, the first fits and the alternatives to the conforming mesh.
+- [x] **Pull-back of the trees** (`scripts/trees_to_inflated.py` on main, 2026-12-11; from Domenico's script on his branch).
+  - **Inputs:** the cut trees `centerlines_{HD,CZ}_thalweg_wall_haversack_2026-12/<p>/final_export_{airways,artery,veins}/{clipped_surface,cut_centerline}.vtk`.
+  - **Output:** `trees_inflated_fitE_v4/<p>/<tree>_inflated.vtk`, through the `fitE_v4` fits.
+  - **Fixes against his version:**
+    - the file names without the prefix;
+    - a second, wider tetrahedron search: 6–19 of 40 000 points deep in the lung, up to 44 mm, were dropped with their triangles;
+    - the defaults are now v4.
+  - **Cross-section kept (`--vessels rigid`, default):**
+    - the centreline is pulled back through the fit;
+    - each surface point keeps its offset from the centreline, turned by the local rotation of the inverse deformation (polar decomposition, averaged over 2 mm of centreline, the nearby centreline points blended).
+  - **Why:** mapped as parenchyma (`--vessels follow`, the method before), the vessels inflate with the lung. On patient_2: radius ×1.10–1.32 (median), ×1.6–1.9 (p95), so 1.2–1.7× more stiff section in the model accurate.
+  - **Still to check in Slicer:**
+    - a few stretched triangles at bifurcations or cut ends (patient_2: edge ratio p99 1.9–3.7, max 10 in the airways);
+    - patient_2 keeps only 2.6–5.7 % of the cut trees' points (strong collapse, mostly hilar trunks?): check that it is not a frame problem.
+  - **Known limits:**
+    - the fit misses the real collapsed lung by ~6 mm (ASSD): tree parts outside the fitted lung are extrapolated (≤ `--margin` 6 mm) or dropped;
+    - the rigid section assumes that the vessels are not compressed in the collapse (reasonable for airways and arteries, less for small veins).
+- [ ] **First fits of the model accurate** (user, 2026-12-11), on Domenico's branch with the pulled-back trees.
+  - **E fixed per patient** at its `fitE_v4` value, q0 fitted. Reason: his `config.py` refuses E fitted with structures of their own material, because their E is absolute and their ratio to the parenchyma would change with E.
+  - **Structures' E** = ratio × the patient's E: airways 50×, vessels 10× (his placeholders).
+  - **Compare with `fitE_v4`:** q0 / p0, ASSD, collapse %, solve times.
+  - **Next:** E as a ratio to the parenchyma in his config, so that E can be fitted with the trees, then the rule; sensitivity to the ratio (3× / 10× / 30×).
+- [ ] **Alternatives to the conforming mesh** (to discuss with Domenico; his conforming model is the reference for validating them).
+  - **(a) Embedded 1D elements on the centrelines** (preferred):
+    - how: each centreline point tied to its host tetrahedron by barycentric coordinates (no new unknowns, as the pull-back); each segment adds an axial energy E·A/L, later bending E·I from consecutive segments; A and I from the centreline `Radius`, the tube wall for airways and vessels (E_eff ≈ E_wall·2t/r);
+    - pros: the mesh of the fast model (no Netgen refinement, same graph for the GNN, a term added to `torch_physics.py`); a few thousand segments; the ratio is a clean parameter;
+    - to do: extend the CSR sparsity (a segment couples up to 8 nodes);
+    - known effects: the volume counted twice (negligible at high ratio); stresses concentrated at the element scale;
+    - reference: the embedded element method, e.g. Garimella & Kraft 2017 for axonal fibres in the brain;
+    - validation: same trees and ratio on karl01 against the conforming model; target ≤ 1–2 mm on the collapsed surface and the tree displacement.
+  - **(b) Homogenised material per tetrahedron:** the volume fraction of vessel from the raster, anisotropic along the centreline direction (fibre term). Cheap, but smeared at 3.5 mm: for the small branches below the centreline resolution.
+  - **(c) Separate vessel meshes tied by mortar / penalty:** only if the sliding of the bronchovascular bundle turns out to matter.
 - [x] Tumour (0.4.0): its segment as a closed surface (`inputs.tumour`), passive (material = the parenchyma's), tracked through the run and the sequence; `physics.materials` ready for other materials (METHODOLOGY.md 5.1).
 - [ ] Materials of their own for the tumour / vessels: their elements in the mesh (Netgen subdomains, or a local refinement: results 5m) and a material per element in the cores.
 - [ ] Slicer extension: merge its branch `exp/live-surgery-simulation` (tumour input) with `physics.materials` (it writes `physics.material.nu`) and pin 0.4.0.
