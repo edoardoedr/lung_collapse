@@ -33,6 +33,15 @@ TURNS = {"inflated": "turned with the lung inflated and the pleura intact, then 
                      "collapse position is released, no body force (the operating room)",
          "collapsing": "turned while collapsing: the gradient of the CT position is released, plus the body force "
                        "gamma (e_collapse - e_reference) (before 2026-12-02)"}
+
+
+def released_direction(e_reference, e_collapse, turn):
+    """The direction of gravity whose pleural gradient the collapse releases (physics.gravity "gradient"):
+    the collapse position's when turned with the lung inflated, the CT's when turned while collapsing.
+    Shared with the GNN features (fem.load.gravity_terms)."""
+    if turn not in TURNS:
+        raise ValueError("physics.gravity.turn: %s" % " | ".join(TURNS))
+    return e_collapse if turn == "inflated" else e_reference
 # physics.materials: the parenchyma (the lung: name, nu, params) and the material of each structure inside it,
 # whose closed surface is inputs.<structure> (fem/structures.py, the one place that knows them):
 #   "parenchyma" (default) = passive: the mechanics is the lung's, the mesh unchanged; the structure is carried
@@ -421,7 +430,7 @@ def _physics(raw):
         # turned with the lung inflated (no body force), else along the reference one (+ body force).
         # Same position (supine -> supine): both are the same load.
         p.gravity = dict(reference=eA, collapse=eB, names=(nA, nB), turn=turn,
-                         gradient=eB if turn == "inflated" else eA)
+                         gradient=released_direction(eA, eB, turn))
     c = _clean(raw.get("collapse", {"q0": {"fit": True, "init": 0.3}}), "physics.collapse",
                ("q0", "p0_Pa", "volume_ratio"))
     if len(c) != 1:

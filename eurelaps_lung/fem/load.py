@@ -33,6 +33,27 @@ from .regions import region_pairs
 RHO_G = 9.81e-3            # g in Pa per mm of height per kg/m3 of density
 
 
+def gravity_terms(centroids, areas, free, e_released, e_collapse):
+    """The geometric part of the gravity load, shared by LoadModel and the GNN features (GNN_PLAN.md 15.5).
+
+    centroids (T, 3) and areas (T,) of the surface triangles in the reference (fem.geometry.tri_geometry),
+    free (T,) the non-clamped ones, e_released the direction of gravity whose pleural gradient is released
+    (config.released_direction: the collapse position when turned inflated, the CT's when turned
+    collapsing), e_collapse that of the collapse position. Returns
+      hn (T,)         normalised height against gravity, (h - h_mean) / L with h = -e_released . centroid,
+                      the mean area-weighted over the free triangles; 0 on the clamped ones
+      L               its extent over the free triangles [mm]
+      body_direction  (e_collapse - e_released) / L (zero when the two coincide)
+    The load is then q = q0 + s_g hn on the free triangles and the body force s_g body_direction per
+    unit reference volume, s_g = rho g L / E."""
+    eA, eB = np.array(e_released), np.array(e_collapse)
+    h = -centroids @ eA
+    h = h - np.average(h[free], weights=areas[free])
+    extent = float(np.ptp(h[free]))
+    hn = np.where(free, h / extent, 0.0)
+    return hn, extent, (eB - eA) / extent
+
+
 def axis_coords(C, free, area, hilum):
     """Normalised coordinate of each triangle centroid C along the anatomical axes (LPS): ap + =
     anterior (-y), si + = superior (+z), ml + = lateral (away from the hilum in x); centred on the
@@ -137,12 +158,8 @@ class LoadModel:
         if ph.gravity is not None:
             # eA: the direction of the released pleural gradient. turn "inflated": that of the collapse
             # position (eA = eB, no body force); "collapsing": that of the CT (+ body force)
-            eA, eB = np.array(ph.gravity["gradient"]), np.array(ph.gravity["collapse"])
-            h = -self.C @ eA
-            h = h - np.average(h[self.free], weights=self.area[self.free])
-            self.extent = float(np.ptp(h[self.free]))
-            self.hn = np.where(self.free, h / self.extent, 0.0)
-            self.body_direction = (eB - eA) / self.extent
+            self.hn, self.extent, self.body_direction = gravity_terms(
+                self.C, self.area, self.free, ph.gravity["gradient"], ph.gravity["collapse"])
         self.has_body = bool(np.any(self.body_direction != 0.0))
 
         # free slopes

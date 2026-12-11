@@ -151,6 +151,41 @@ NODAL_QUAD_W = np.full(3, 1.0 / 3.0)
 LS_MAX_RATIO, LS_MIN_ALPHA, LS_MULT = 1.5, 1e-3, 0.6
 
 
+def mesh_arrays(problem, name="solver"):
+    """The mesh as the P1 cores use it: (X (n, 3), tets (m, 4) positively oriented, Dm (m, 3, 3) edges
+    from node 0 as columns, faces (T, 3) volume node indices oriented outward with face i = surface
+    triangle i, area0 (T,) reference face areas). Shared by NodalSolver and fem/torch_physics.py, so
+    that a displacement of one is a displacement of the other."""
+    X = np.asarray(problem.nodes, float)
+    T = np.asarray(problem.tets, np.int64).copy()
+
+    def edges(T):
+        return np.stack([X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]], X[T[:, 3]] - X[T[:, 0]]], axis=2)
+    neg = np.linalg.det(edges(T)) < 0
+    T[neg] = T[neg][:, [0, 2, 1, 3]]
+    Dm = edges(T)                                                # columns = edges from node 0
+    if np.any(np.linalg.det(Dm) <= 0):
+        raise RuntimeError("degenerate tetrahedra in the volume mesh")
+
+    # boundary faces = surface triangles, 1:1, oriented outward
+    faces = np.asarray(problem.faces, np.int64).copy()
+    loc = np.array([[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]])
+    allf, allo = T[:, loc].reshape(-1, 3), T[:, [0, 1, 2, 3]].reshape(-1)
+    key, inv, cnt = np.unique(np.sort(allf, axis=1), axis=0, return_inverse=True, return_counts=True)
+    outer = cnt[inv.ravel()] == 1
+    okey = np.sort(allf[outer], axis=1)
+    if len(okey) != len(faces) or not np.array_equal(np.unique(okey, axis=0), np.unique(np.sort(faces, axis=1), axis=0)):
+        raise RuntimeError("%s boundary (%d faces) does not match the surface (%d triangles)"
+                           % (name, len(okey), len(faces)))
+    opp = dict(zip(map(tuple, okey), allo[outer]))
+    oppv = np.array([opp[tuple(k)] for k in np.sort(faces, axis=1)])
+    nrm = np.cross(X[faces[:, 1]] - X[faces[:, 0]], X[faces[:, 2]] - X[faces[:, 0]])
+    flip = np.einsum("ij,ij->i", nrm, X[faces].mean(1) - X[oppv]) < 0
+    faces[flip] = faces[flip][:, [0, 2, 1]]
+    area0 = 0.5 * np.linalg.norm(np.cross(X[faces[:, 1]] - X[faces[:, 0]], X[faces[:, 2]] - X[faces[:, 0]]), axis=1)
+    return X, T, Dm, faces, area0
+
+
 class LinearSolver:
     """Sparse direct solve A X = B (B: vector or matrix), numpy in and out. A is a scipy CSR matrix on
     the host, or a tangent kept on the GPU by the core (torch_solver.DeviceTangent: it solves itself
@@ -249,18 +284,9 @@ class NodalSolver(ForwardSolver):
             raise ValueError("%s solver: slow_ramp is not supported (a failed solve fails fast)" % self.name)
         self.qb, self.qw = NODAL_QUAD_B, NODAL_QUAD_W
 
-        # mesh, positively oriented tets
-        X = np.asarray(problem.nodes, float)
-        T = np.asarray(problem.tets, np.int64).copy()
-        def edges(T):
-            return np.stack([X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]], X[T[:, 3]] - X[T[:, 0]]], axis=2)
-        neg = np.linalg.det(edges(T)) < 0
-        T[neg] = T[neg][:, [0, 2, 1, 3]]
-        self.Dm = edges(T)                                       # columns = edges from node 0
-        det = np.linalg.det(self.Dm)
-        if np.any(det <= 0):
-            raise RuntimeError("degenerate tetrahedra in the volume mesh")
-        self.vol0 = det / 6.0
+        # mesh: positively oriented tets, outward faces (face i = surface triangle i)
+        X, T, self.Dm, faces, self.area0 = mesh_arrays(problem, self.name)
+        self.vol0 = np.linalg.det(self.Dm) / 6.0
         self.X, self.tets, self.nn = X, T, len(X)
         Bi = np.linalg.inv(self.Dm)                              # rows = gradients of N1..N3
         self.Gr = np.concatenate([-Bi.sum(axis=1, keepdims=True), Bi], axis=1)   # (E, 4, 3)
@@ -280,24 +306,7 @@ class NodalSolver(ForwardSolver):
             self.barrier_tets = np.flatnonzero(~np.isin(np.asarray(problem.tet_label),
                                                         [int(k) for k in o["structure_materials"]]))
 
-        # boundary faces = surface triangles, 1:1, oriented outward
-        faces = np.asarray(problem.faces, np.int64).copy()
-        loc = np.array([[1, 2, 3], [0, 3, 2], [0, 1, 3], [0, 2, 1]])
-        allf, allo = T[:, loc].reshape(-1, 3), T[:, [0, 1, 2, 3]].reshape(-1)
-        key, inv, cnt = np.unique(np.sort(allf, axis=1), axis=0, return_inverse=True, return_counts=True)
-        outer = cnt[inv.ravel()] == 1
-        okey = np.sort(allf[outer], axis=1)
-        if len(okey) != len(faces) or not np.array_equal(np.unique(okey, axis=0), np.unique(np.sort(faces, axis=1), axis=0)):
-            raise RuntimeError("%s boundary (%d faces) does not match the surface (%d triangles)"
-                               % (self.name, len(okey), len(faces)))
-        opp = dict(zip(map(tuple, okey), allo[outer]))
-        oppv = np.array([opp[tuple(k)] for k in np.sort(faces, axis=1)])
-        nrm = np.cross(X[faces[:, 1]] - X[faces[:, 0]], X[faces[:, 2]] - X[faces[:, 0]])
-        flip = np.einsum("ij,ij->i", nrm, X[faces].mean(1) - X[oppv]) < 0
-        faces[flip] = faces[flip][:, [0, 2, 1]]
         self.faces = faces                                       # face i = surface triangle i
-        self.area0 = 0.5 * np.linalg.norm(np.cross(X[faces[:, 1]] - X[faces[:, 0]],
-                                                   X[faces[:, 2]] - X[faces[:, 0]]), axis=1)
 
         # clamped nodes (all dofs), free dofs
         self.clamped = np.asarray(problem.clamped_tri, bool)
