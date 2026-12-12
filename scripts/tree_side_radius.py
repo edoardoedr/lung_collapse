@@ -33,10 +33,10 @@ NAS = "/Volumes/bims-data/LungCollapseProject/Datasets"
 TREES = {"airways": "final_export_airways", "arteries": "final_export_artery", "veins": "final_export_veins"}
 COHORT = {"HD": "HD_dataset/centerlines_HD_thalweg_wall_haversack_2026-12",
           "CZ": "CZ_dataset/centerlines_CZ_thalweg_wall_haversack_2026-12"}
-INFLATED = {"Luna16": "Luna16_dataset/centerlines_Luna16_thalweg_wall",
-            "IDC_spie": "IDC_dataset/centerlines_spie_aapm_lung_ct_challenge_thalweg_wall",
-            "IDC_nsclc": "IDC_dataset/centerlines_nsclc_radiogenomics_thalweg_wall",
-            "IDC_pd1": "IDC_dataset/centerlines_anti_pd_1_lung_thalweg_wall"}
+INFLATED = {"Luna16": "Luna16_dataset/centerlines_Luna16_thalweg_wall_2026-12",
+            "IDC_spie": "IDC_dataset/centerlines_spie_aapm_lung_ct_challenge_thalweg_wall_2026-12",
+            "IDC_nsclc": "IDC_dataset/centerlines_nsclc_radiogenomics_thalweg_wall_2026-12",
+            "IDC_pd1": "IDC_dataset/centerlines_anti_pd_1_lung_thalweg_wall_2026-12"}
 GEN_MAX = 12
 
 
@@ -59,44 +59,58 @@ def group_x(vtk_path):
 
 
 def branch_sides(topo, gx, mid_mm):
-    """{branch id: 'L' / 'R'} for the unblanked branches of generation >= 1."""
+    """{branch id: 'L' / 'R'} for the unblanked branches of generation >= 1. The topology may hold cycles (veins
+    reached from two parents) and edges to branches missing from its nodes: every walk keeps a visited set and
+    skips unknown branches."""
     nodes = {int(k): v for k, v in topo["nodes"].items()}
     children = defaultdict(list)
     for e in topo["edges"]:
-        children[int(e["parent"])].append(int(e["child"]))
-
-    def subtree(b):
-        out, stack = [], [b]
-        while stack:
-            x = stack.pop()
-            out.append(x)
-            stack.extend(children[x])
-        return out
+        c = int(e["child"])
+        if c in nodes:
+            children[int(e["parent"])].append(c)
 
     side = {}
     for root in topo["roots"]:
         root = int(root)
-        if root not in gx:
+        if root not in gx or root not in nodes:
             continue
         x0 = gx[root]
-        first, stack = [], list(children[root])     # first unblanked descendants of generation >= 1
+        first, stack, seen = [], list(children[root]), {root}    # first unblanked descendants of generation >= 1
         while stack:
             b = stack.pop()
+            if b in seen:
+                continue
+            seen.add(b)
             if nodes[b]["blanked"] or nodes[b]["generation"] < 1:
                 stack.extend(children[b])
             else:
                 first.append(b)
-        for f in first:
-            sub = [b for b in subtree(f) if b in gx and not nodes[b]["blanked"]]
+        # each branch belongs to the nearest first branch (breadth-first from all of them at once): with a cycle,
+        # a subtree walk would cross into the other side
+        owner = {f: f for f in first if f not in side}
+        queue = list(owner)
+        while queue:
+            nxt = []
+            for b in queue:
+                for c in children[b]:
+                    if c not in owner and c not in side and c != root:
+                        owner[c] = owner[b]
+                        nxt.append(c)
+            queue = nxt
+        groups = defaultdict(list)
+        for b, f in owner.items():
+            if b in gx and not nodes[b]["blanked"]:
+                groups[f].append(b)
+        for f, sub in groups.items():
             w = np.array([nodes[b]["length"] for b in sub])
             if w.sum() <= 0:
                 continue
             xm = float(np.dot(w, [gx[b] for b in sub]) / w.sum())
             if abs(xm - x0) < mid_mm:
                 continue
-            s = "L" if xm > x0 else "R"
+            s_ = "L" if xm > x0 else "R"
             for b in sub:
-                side[b] = s
+                side[b] = s_
     return side, nodes
 
 
@@ -108,7 +122,7 @@ def wmedian(x, w):
 
 def cached_rows(cache, dataset, case, folder, mid_mm):
     """case_rows, read from / written to the cache folder."""
-    f = os.path.join(cache, dataset, case + ".json")
+    f = os.path.join(cache, os.path.basename(os.path.dirname(folder)), case + ".json")   # per centreline folder
     if os.path.isfile(f):
         return json.load(open(f))
     rows = case_rows(dataset, case, folder, mid_mm)
