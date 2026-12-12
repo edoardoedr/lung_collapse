@@ -1,7 +1,7 @@
 """Compression of the trees in fitted runs: volume ratio J of the trees' tetrahedra against the parenchyma's.
 
 Per run: J = det F of each tetrahedron from the run's nodal displacement (state.npz solver_state) on the setup's
-mesh (problem.npz nodes, tets, tet_label: 0 parenchyma, k = config.STRUCTURES[k - 1]); per label the
+mesh (fem/setup_accurate/problem.npz, else fem/setup/: nodes, tets, tet_label: 0 parenchyma, k = config.STRUCTURES[k - 1]); per label the
 volume-weighted median J and the tetrahedra / volume of the label. To compare with the lumen area ratio
 measured on the CT (scripts/tree_radius_ratio.py: (radius collapsed / contralateral)^2), keeping in mind that
 J also holds the axial shortening and that a tetrahedron of a tree at 3.5 mm holds parenchyma too.
@@ -42,8 +42,12 @@ def main():
         for case in sorted(Path(root).iterdir()):
             if a.patients and case.name not in a.patients:
                 continue
-            setup = case / "fem" / "setup" / "problem.npz"
-            if not setup.is_file():
+            # the model with structures keeps its setup in fem/setup_accurate (setup_accurate.py), the fast one in fem/setup
+            setup = next((f for f in (case / "fem" / "setup_accurate" / "problem.npz", case / "fem" / "setup" / "problem.npz")
+                          if f.is_file()), None)
+            if setup is None:
+                if a.patients:
+                    print("%s: no problem.npz in fem/setup_accurate or fem/setup, skipped" % case.name)
                 continue
             with np.load(setup) as d:
                 X, tets = d["nodes"], d["tets"]
@@ -55,6 +59,7 @@ def main():
             for run in a.runs:
                 st = case / "runs" / run / "state.npz"
                 if not st.is_file():
+                    print("%-10s %-18s no run" % (case.name, run))
                     continue
                 with np.load(st) as s:
                     if "solver_state" not in s:
