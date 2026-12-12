@@ -218,7 +218,7 @@ Fixed ap slope = ρ̄ g L / E (ρ̄ 250 kg/m³), only the mean p/E fitted, wall 
 
 ### 5d. Is the pleural cavity larger than the lung? (2026-11-17)
 
-There is one CT per patient, with the pneumothorax; the model's "inflated lung" is its pleural cavity (METHODOLOGY.md section 7, item 12). Hypothesis: the cavity is enlarged by the pneumothorax (chest wall, mediastinum, diaphragm), more so in the larger ones, and the low E of the large collapses compensates for it. Test from the input surfaces (`Input_Data/`, read with numpy on the Mac; same measures as `scripts/cavity_volumes.py`; table `analysis/cavity.csv`): cavity, collapsed and contralateral lung (sum of its lobes) volumes; enlargement = (cavity / contralateral) / normal ratio (right / left 1.15); E from `fitE` (ν 0.40) and `fitE_nu30`, patients with E at a bound left out. All surfaces closed; the collapse % against the cavity equals the fits' target.
+There is one CT per patient, with the pneumothorax; the model's "inflated lung" is its pleural cavity (METHODOLOGY.md section 7, item 13). Hypothesis: the cavity is enlarged by the pneumothorax (chest wall, mediastinum, diaphragm), more so in the larger ones, and the low E of the large collapses compensates for it. Test from the input surfaces (`Input_Data/`, read with numpy on the Mac; same measures as `scripts/cavity_volumes.py`; table `analysis/cavity.csv`): cavity, collapsed and contralateral lung (sum of its lobes) volumes; enlargement = (cavity / contralateral) / normal ratio (right / left 1.15); E from `fitE` (ν 0.40) and `fitE_nu30`, patients with E at a bound left out. All surfaces closed; the collapse % against the cavity equals the fits' target.
 
 | Patient | side | cavity mL | collapsed mL | contralateral mL | enlargement | collapse vs cavity | vs expected volume | E fitE_nu30 |
 |---|---|---|---|---|---|---|---|---|
@@ -859,6 +859,7 @@ Per patient (median over generations 1–8, one vote each), cohort median: airwa
   - The model's radius ratio is J^(1/3) if the tree's tetrahedra shrink isotropically, √J if they do not shorten (as measured): at ratio 1 0.93–0.98 or 0.89–0.97, at 3× 0.97–0.99 or 0.95–0.99. The measured 0.94–1.00 (arteries 0.94, airways 0.95, veins 1.00) is already reproduced at ratio 1–3. The earlier reading (measured area against the model's J: "between 3× and 10×") compared an area with a volume and is withdrawn.
   - **So the CT calibre does not show that the trees are stiffer than the parenchyma:** their place near the hilum explains it. It does not constrain the ratio beyond excluding nothing between 1 and 10×; the only evidence for stiffer trees is the ASSD of the fits (falling with the ratio up to 30×).
   - What stays: the cross-section is kept (within ~5 %), so the tree surfaces can be rebuilt around the moved centreline.
+  - **Decision (user, 2026-12-12):** the trees are treated as non-collapsing tubes (cross-section and length kept) whose effect is their stiffness, calibrated by the fits at 100× (ASSD optimum, NEXT.md), with the parenchyma E bounded at 50 Pa; they are represented by their centrelines as axial 1D elements on the fast mesh (`representation: "embedded"`, METHODOLOGY.md 3.4.2), validated against the conforming model (NEXT.md, experiments X1–X3).
 
 
 ## 8. Evidence behind the design choices
