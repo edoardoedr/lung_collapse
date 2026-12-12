@@ -307,6 +307,8 @@ def start_by_volume(ctx, problem, model, ph, fc):
 
 def run(cfg):
     problem = CollapseProblem.load(cfg.setup_dir / "problem.npz")
+    from .structures import check_problem
+    check_problem(cfg, problem)                                 # the structures' tetrahedra, if any
     if not problem.has_target:
         raise RuntimeError("the fit needs the collapsed lung: set inputs.collapsed and rerun geometry and fem_setup")
     out = cfg.run_dir

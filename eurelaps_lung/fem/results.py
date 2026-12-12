@@ -106,8 +106,12 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             rep["density_mean_kg_m3"] = rho0 / rep["J_volume_mean"] if rho0 else None
             rep["density_max_kg_m3"] = rho0 / rep["J_min"] if rho0 else None
             res["compression"] = rep
+    if getattr(solver, "embedded", None) is not None and state.get("solver_state") is not None:
+        res["embedded"] = solver.embedded_report(state["solver_state"])   # per tree: segments, stretch
     res.update(extra or {})
-    res.update(structures.write_state(cfg, problem, state, out))  # the tumour: files, summary entry
+    res["model"] = cfg.model
+    res["representation"] = cfg.representation
+    res.update(structures.write_state(cfg, problem, state, out))  # tumour, trees: files, summary entries
 
     write_surface(s, out / "surface.vtp", "LPS")
     np.savez(out / "state.npz", **state_arrays(state))

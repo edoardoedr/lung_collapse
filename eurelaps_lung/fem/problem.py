@@ -39,6 +39,8 @@ class CollapseProblem:
     # is then the closest point of each reference point on it. Empty = no collapsed lung
     target_points: np.ndarray = field(default_factory=lambda: np.zeros((0, 3)))
     target_tris: np.ndarray = field(default_factory=lambda: np.zeros((0, 3), dtype=np.int64))
+    # model accurate: the structure of each tetrahedron (0 = parenchyma, k = config.STRUCTURES[k-1]); empty = all parenchyma
+    tet_label: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=np.int8))
 
     @property
     def has_wall(self):
@@ -72,6 +74,11 @@ class CollapseProblem:
     def reference(self):
         """(N, 3) surface points in the reference configuration."""
         return self.nodes[self.surface_nodes]
+
+    @property
+    def has_structures(self):
+        """True when some tetrahedra belong to a structure with a material of its own (model accurate)."""
+        return len(self.tet_label) == len(self.tets) and bool(np.any(self.tet_label > 0))
 
     @property
     def faces(self):

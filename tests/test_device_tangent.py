@@ -26,12 +26,12 @@ def _skip():
     return isinstance(torch, MagicMock) or problem() is None
 
 
-def _solver(device_tangent, scipy_cudss=None):
+def _solver(device_tangent, scipy_cudss=None, p=None, **opts):
     """A torch solver on karl04; device_tangent: the GPU path forced on the cpu, cuDSS replaced by scipy."""
     from scipy.sparse.linalg import spsolve
     from eurelaps_lung.fem.solvers.torch_solver import DeviceTangent, TorchSolver
-    p = problem()
-    s = TorchSolver(p, OPTS)
+    p = p or problem()
+    s = TorchSolver(p, {**OPTS, **opts})
     free = ~p.clamped_tri
     labels = -np.ones(len(p.tris), np.int64)
     labels[free] = np.arange(free.sum())
@@ -55,6 +55,7 @@ def _solver(device_tangent, scipy_cudss=None):
 
         t._kept, t._once, t.calls = kept, once, calls
         s.tangent, s.core_barrier = t, True
+        s.tBarrierTets = None if s.barrier_tets is None else torch.as_tensor(s.barrier_tets)
     return s
 
 
@@ -82,6 +83,35 @@ def test_same_tangent_and_residual():
     assert dA < 1e-12 and dR < 1e-12, (dA, dR)
     n = len(host.field_pos)
     return "%d tets in the barrier, %d wall entries: tangent rel %.1e, residual rel %.1e" % (rep["tets_active"], n, dA, dR)
+
+
+def test_structures_barrier_on_parenchyma():
+    """Model accurate: a structure with a material of its own (x5 stiffer, nu 0.40) on half of the tets in
+    the barrier zone; the barrier acts on the parenchyma only, on the device as on the host."""
+    if _skip():
+        return "skipped"
+    import dataclasses
+    host0 = _solver(False)
+    U = _state(host0)
+    F = np.eye(3) + np.einsum("eai,eaj->eij", U.reshape(-1, 3)[host0.tets], host0.Gr)
+    zone = np.flatnonzero(np.linalg.det(F) < BARRIER["phi"] + BARRIER["onset"])
+    lab = np.zeros(len(host0.tets), np.int8)
+    lab[zone[::2]] = 3
+    p = dataclasses.replace(problem(), tet_label=lab)
+    mats = {"3": {"E_ratio": 5.0, "nu": 0.40}}
+    host, dev = _solver(False, p=p, structure_materials=mats), _solver(True, p=p, structure_materials=mats)
+    assert len(host.barrier_tets) == len(lab) - (lab == 3).sum()
+    for s in (host, dev):
+        s.nu, s.fq = 0.30, host0.fq
+    R0, A0 = host._assemble_at(U, True)
+    R1, A1 = dev._assemble_at(U, True)
+    dA = abs(A0 - A1.to_scipy()).max() / abs(A0).max()
+    dR = np.abs(R0 - R1).max() / np.abs(R0).max()
+    assert dA < 1e-12 and dR < 1e-12, (dA, dR)
+    _, e, act, _, _ = host._barrier(U, False)
+    assert not np.isin(act, np.flatnonzero(lab == 3)).any()
+    return "%d structure tets out of %d in the barrier zone: tangent rel %.1e, residual rel %.1e" % (
+        (lab == 3).sum(), len(zone), dA, dR)
 
 
 def test_same_solution():

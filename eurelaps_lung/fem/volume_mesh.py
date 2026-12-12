@@ -26,6 +26,10 @@ ids = [m.Add(MeshPoint(Pnt(*map(float, p)))) for p in d["points"]]
 fd = m.Add(FaceDescriptor(surfnr=1, domin=1, domout=0, bc=1))     # outward triangles, inside = domain 1
 for t in d["tris"]:
     m.Add(Element2D(fd, [ids[int(k)] for k in t]))
+if len(d["local_h"]):                         # finer near the trees (model accurate): the mesh-size tree from
+    m.CalcLocalH(float(sys.argv[3]), 1)       # the surface, then limited at the points (MeshingParameters.RestrictH
+    for x, y, z, h in d["local_h"]:           # alone has no effect on a given surface mesh)
+        m.RestrictLocalH(Pnt(float(x), float(y), float(z)), float(h))
 m.GenerateVolumeMesh(MeshingParameters(maxh=float(sys.argv[1]), optsteps3d=int(sys.argv[2])))
 xyz = np.array([[p[0], p[1], p[2]] for p in m.Points()], float)
 tets = np.array([[v.nr for v in el.vertices] for el in m.Elements3D()], np.int64).reshape(-1, 4)
@@ -49,13 +53,16 @@ def boundary_faces(tets):
     return u[count == 1]
 
 
-def tet_mesh(P, tris, workdir, maxh, timeout_s, optsteps3d=10):
+def tet_mesh(P, tris, workdir, maxh, timeout_s, optsteps3d=10, local_h=None, grading=0.3):
     """(nodes, tets, surface_nodes): surface point i is volume node surface_nodes[i]. maxh [mm]:
-    Netgen maximum element size inside; optsteps3d: Netgen 3D optimisation steps."""
+    Netgen maximum element size inside; optsteps3d: Netgen 3D optimisation steps; local_h: (M, 4)
+    [x, y, z, h], the element size limited to h around each point (structure_grid.StructureGrid.local_h), growing
+    away from them at Netgen's grading (0.3 = its default)."""
     workdir.mkdir(parents=True, exist_ok=True)
     name = "Netgen"
-    np.savez(workdir / "surface.npz", points=np.asarray(P, float), tris=np.asarray(tris, np.int64))
-    cmd = [python_executable(), "-c", NETGEN_SCRIPT, "%r" % float(maxh), str(int(optsteps3d))]
+    lh = np.zeros((0, 4)) if local_h is None else np.asarray(local_h, float).reshape(-1, 4)
+    np.savez(workdir / "surface.npz", points=np.asarray(P, float), tris=np.asarray(tris, np.int64), local_h=lh)
+    cmd = [python_executable(), "-c", NETGEN_SCRIPT, "%r" % float(maxh), str(int(optsteps3d)), "%r" % float(grading)]
     t0 = time.time()
     try:
         r = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True, timeout=timeout_s)

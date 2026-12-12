@@ -11,6 +11,9 @@ Warp core); options documented there, plus
                    float32 assembly: device.py (resolve_torch)
   material         name in materials.MATERIALS (default "neo_hookean" = GetFEM / Warp)
   material_params  dict of the material's fixed parameters (e.g. {"c01_fraction": 0.3})
+  structure_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
+                   problem.tet_label (structures with a material of their own, fem/structures.py) take that material, E_ratio times
+                   stiffer than the parenchyma (E = 1) and with a fixed nu; the others are parenchyma
   device_tangent   True (default): on cuda in float64 with cuDSS, the tangent is assembled and solved on
                    the GPU (DeviceTangent: one cuDSS analysis per run) and the barrier computed there;
                    False: the host path (element blocks copied to the host, scipy CSR, the barrier in
@@ -64,7 +67,9 @@ class TorchFEM:
     tensor. residual(U, fq, nu) = f_int + follower pressure forces, (N, 3), differentiable."""
 
     def __init__(self, nodes, tets, faces, material="neo_hookean", material_params=None,
-                 device="cpu", dtype=torch.float64):
+                 device="cpu", dtype=torch.float64, groups=None):
+        """groups: None (every tet parenchyma), or [(tet indices, material, params, E_ratio, nu)] covering
+        every tet once, nu None = the parenchyma's (the solve's nu)."""
         self.device, self.dtype = torch.device(device), dtype
         self.np_dtype = np.float64 if dtype == torch.float64 else np.float32
         self._warned = set()
@@ -84,13 +89,38 @@ class TorchFEM:
         self.V = self.tensor(np.linalg.det(Dm) / 6.0)
         self.nn = len(X)
         self.W = get_material(material, material_params)
-        self._P = vmap(grad(self.W), in_dims=(0, None))                  # dW/dF
-        # d2W/dF2. float64: forward over reverse (validated, results unchanged). Below float64:
-        # hessian, because jacfwd(grad(W)) returns float64 from float32 in torch 2.6 (forward mode
-        # over the backward of `J - 1.0`; jacrev(grad) and hessian keep float32: server, 2026-12-09)
-        # and mps has no float64
-        self._C = vmap(jacfwd(grad(self.W)) if dtype == torch.float64 else hessian(self.W), in_dims=(0, None))
-        self._dP_dnu = vmap(jacrev(grad(self.W), argnums=1), in_dims=(0, None))   # (E, 3, 3)
+        if groups is None:
+            groups = [(np.arange(len(T)), material, material_params, 1.0, None)]
+        # per group: dW/dF, d2W/dF2, d(dW/dF)/dnu. The tangent in float64 is forward over reverse
+        # (validated, results unchanged); below float64 hessian (jacfwd(grad(W)) made float64 from
+        # float32 with Python constants in W, server 2026-12-09; mps has no float64)
+        self.groups = []
+        for idx, mat, params, ratio, gnu in groups:
+            W = get_material(mat, params)
+            C = jacfwd(grad(W)) if dtype == torch.float64 else hessian(W)
+            self.groups.append((t(np.asarray(idx, np.int64)), vmap(grad(W), in_dims=(0, None)), vmap(C, in_dims=(0, None)),
+                                vmap(jacrev(grad(W), argnums=1), in_dims=(0, None)), float(ratio), gnu))
+        self.ne = len(T)
+
+    _WHAT = ("stress P", "tangent dP/dF", "dP/dnu")
+
+    def _per_group(self, which, F, nu):
+        """dW/dF (which 0), d2W/dF2 (1) or d(dW/dF)/dnu (2) of every tet, each with its group's
+        material; a group with a nu of its own has no derivative with respect to the parenchyma's."""
+        out = None
+        for idx, P, C, dN, ratio, gnu in self.groups:
+            Fi = F[idx] if len(self.groups) > 1 else F
+            if which == 2 and gnu is not None:
+                v = torch.zeros(Fi.shape, dtype=self.dtype, device=self.device)
+            else:
+                v = self._typed((P, C, dN)[which](Fi, nu if gnu is None else self.tensor(gnu)), self._WHAT[which], F)
+            v = v * ratio if ratio != 1.0 else v
+            if len(self.groups) == 1:
+                return v
+            if out is None:
+                out = torch.zeros((self.ne,) + tuple(v.shape[1:]), dtype=v.dtype, device=self.device)
+            out = out.index_copy(0, idx, v)
+        return out
 
     def _typed(self, t, what, F):
         """t in the assembly's dtype: torch.func can return float64 from a float32 F (seen on the
@@ -122,7 +152,7 @@ class TorchFEM:
         """f_int (N, 3) = sum_e V_e P_e grad N_a."""
         if F is None:
             F, _ = self.deformation_gradient(U)
-        P = self._typed(self._P(F, self.tensor(nu)), "stress P", F)
+        P = self._per_group(0, F, self.tensor(nu))
         return self._scatter(self.T, self.V[:, None, None] * torch.einsum("eij,eaj->eai", P, self.G))
 
     def pressure_forces(self, U, fq):
@@ -135,7 +165,7 @@ class TorchFEM:
     def internal_forces_dnu(self, U, nu):
         """d f_int / d nu (N, 3) by reverse mode per element (keeps the dtype; see self._C)."""
         F, _ = self.deformation_gradient(U)
-        dP = self._typed(self._dP_dnu(F, self.tensor(nu)), "dP/dnu", F)
+        dP = self._per_group(2, F, self.tensor(nu))
         return self._scatter(self.T, self.V[:, None, None] * torch.einsum("eij,eaj->eai", dP, self.G))
 
     def residual(self, U, fq, nu):
@@ -144,14 +174,15 @@ class TorchFEM:
     # ---- tangent blocks (solver use) ----
     def elastic_blocks(self, F, nu):
         """Kb (E, 4, 4, 3, 3): V sum_jl dP_ij/dF_kl gradN_a,j gradN_b,l."""
-        C = self._typed(self._C(F, self.tensor(nu)), "tangent dP/dF", F)
+        C = self._per_group(1, F, self.tensor(nu))
         return self.V[:, None, None, None, None] * torch.einsum("eijkl,eaj,ebl->eabik", C, self.G, self.G)
 
-    def barrier(self, F, J, phi, kappa, onset, compute_K):
+    def barrier(self, F, J, phi, kappa, onset, compute_K, tets=None):
         """nodal.barrier_active on the device (same closed form): nodal forces (N, 3) or None, the
-        active tets (A,), their tangent blocks (A, 4, 4, 3, 3) or None. J > phi is checked by the caller."""
+        active tets (A,), their tangent blocks (A, 4, 4, 3, 3) or None. tets: the tets it acts on
+        (indices; None = all). J > phi is checked by the caller."""
         s = (phi + onset - J).clamp(min=0.0)
-        act = torch.nonzero(s > 0.0).squeeze(1)
+        act = torch.nonzero(s > 0.0).squeeze(1) if tets is None else tets[s[tets] > 0.0]
         if act.numel() == 0:
             return None, act, None
         H = torch.linalg.inv(F[act]).transpose(1, 2)
@@ -311,14 +342,30 @@ class DeviceTangent:
 class TorchSolver(NodalSolver):
     name = "torch"
     extra_defaults = {"device": None, "dtype": None, "material": "neo_hookean", "material_params": {},
-                      "device_tangent": True}
+                      "structure_materials": {}, "device_tangent": True}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
         o = self.options
         dev, o["dtype"], o["newton_tol"] = resolve_torch(o["device"], o["dtype"], o["newton_tol"])   # device.py
         dtype = DTYPES[o["dtype"]]
-        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype)
+        groups, extra = None, ""
+        if o["structure_materials"]:
+            lab = np.asarray(problem.tet_label, np.int64)
+            if len(lab) != len(self.tets):
+                raise ValueError("torch solver: structure_materials needs problem.npz with tet_label (fem_setup with the "
+                                 "structures)")
+            mats = {int(k): v for k, v in o["structure_materials"].items()}
+            par = ~np.isin(lab, list(mats))
+            groups = [(np.flatnonzero(par), o["material"], o["material_params"], 1.0, None)]
+            for k, m in sorted(mats.items()):
+                idx = np.flatnonzero(lab == k)
+                if len(idx):
+                    groups.append((idx, m.get("material", "neo_hookean"), m.get("material_params", {}),
+                                   float(m["E_ratio"]), float(m["nu"])))
+            extra = "; structures: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
+                                            for k, m in sorted(mats.items()))
+        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype, groups=groups)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
         fe = self.fem
         if self.wall is not None:
@@ -331,8 +378,10 @@ class TorchSolver(NodalSolver):
         if o["device_tangent"] and fe.device.type == "cuda" and dtype == torch.float64 and self.lin.backend == "cudss":
             self.tangent = DeviceTangent(self, fe.device)
             self.core_barrier = self.barrier is not None
-        self._log_setup(fe.device, ", %s, material %s %s%s" % (o["dtype"], o["material"], o["material_params"] or "",
-                                                              ", tangent on the GPU" if self.tangent else ""))
+            self.tBarrierTets = None if self.barrier_tets is None else \
+                torch.as_tensor(self.barrier_tets, dtype=torch.int64, device=fe.device)   # the parenchyma only
+        self._log_setup(fe.device, ", %s, material %s %s%s%s" % (o["dtype"], o["material"], o["material_params"] or "", extra,
+                                                                ", tangent on the GPU" if self.tangent else ""))
 
     def _wall(self, U, compute_K):
         """c (pos(g)^2 - pos(g-e)^2) wallN.du on the reference faces (wall_quadrature), wallN / wallG
@@ -373,9 +422,10 @@ class TorchSolver(NodalSolver):
         act = Kbar = None
         if self.core_barrier:                                    # the barrier on the device (else nodal.py)
             phi, kappa, onset = self.barrier
-            if not bool((J > phi).all()):
+            bt = self.tBarrierTets
+            if not bool(((J if bt is None else J[bt]) > phi).all()):
                 return None, None                                # rejected like an inverted tet
-            fbar, act, Kbar = fe.barrier(F, J, phi, kappa, onset, compute_K)
+            fbar, act, Kbar = fe.barrier(F, J, phi, kappa, onset, compute_K, bt)
             if fbar is not None:
                 f = f + fbar
         R = _host(f.reshape(-1))

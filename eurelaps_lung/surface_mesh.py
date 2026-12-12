@@ -6,6 +6,9 @@ near-uniform triangle mesh with ~target_nodes nodes, via ACVD clustering (pyacvd
   1. clean: weld duplicate points, keep the largest component, Taubin smoothing, fill holes
   2. remesh: ACVD with target_nodes clusters, shrunk until faces <= max_faces
   3. relax: light Taubin smoothing, fill holes, watertightness check
+  4. the inflated lung: Netgen must fill it keeping its triangles (a trial volume mesh, < 1 s), else
+     a thin fold (two faces almost closed on each other, e.g. at the costophrenic sulcus) would stop
+     fem_setup; steps 2-4 are retried with 2 % fewer clusters until both checks pass
 
 All operations are rigid-motion invariant, so the work is done directly in the
 output space (LPS <-> RAS is a 180 deg rotation about z).
@@ -83,8 +86,33 @@ def min_angles_deg(surf):
     return np.min(angles, axis=0)
 
 
-def remesh(surf, cfg):
-    """Dense surface -> clean, uniform, watertight mesh (the whole step without the file I/O)."""
+NETGEN_CHECK = (10.0, 10)              # maxh [mm], optsteps3d of the trial volume mesh (fem_setup's defaults)
+
+
+def netgen_problem(mesh):
+    """Why Netgen cannot fill the closed surface keeping its triangles (None: it can). Netgen not usable
+    here (not installed, another error): None, with a warning (fem_setup will tell)."""
+    import tempfile
+    from pathlib import Path
+    from .fem.geometry import faces_of, signed_volume
+    from .fem.volume_mesh import tet_mesh
+    P, tris = np.asarray(mesh.points, float), faces_of(mesh)
+    if signed_volume(P, tris) < 0:                      # outward, as fem_setup gives it
+        tris = tris[:, ::-1].copy()
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            tet_mesh(P, tris, Path(tmp), NETGEN_CHECK[0], 120, NETGEN_CHECK[1])
+        except RuntimeError as e:
+            msg = str(e)
+            if "changed the surface" in msg or "moved the surface" in msg:
+                return msg
+            log.warning("trial volume mesh not possible here (%s): not checked", msg.splitlines()[0])
+    return None
+
+
+def remesh(surf, cfg, check_volume_mesh=False):
+    """Dense surface -> clean, uniform, watertight mesh (the whole step without the file I/O).
+    check_volume_mesh: also retry until Netgen fills it keeping its triangles (the inflated lung)."""
     surf = clean_surface(surf, cfg)
     log.info("cleaned: %d pts, %d tris, bad edges %d",
              surf.n_points, surf.n_cells, bad_edge_count(surf))
@@ -97,14 +125,19 @@ def remesh(surf, cfg):
         mesh = smooth(mesh, cfg.post_smooth_iters, cfg.smooth_pass_band)
         mesh = close_holes(mesh, cfg.hole_size)
         n_bad = bad_edge_count(mesh)
-        if not n_bad:
+        why = ("not watertight (%d bad edges)" % n_bad) if n_bad else None
+        if why is None and check_volume_mesh:
+            problem = netgen_problem(mesh)
+            if problem:
+                why = "not meshable by Netgen (it %s: a thin fold)" % problem.split(" (")[0].split(" ", 1)[1]
+        if why is None:
             break
         n_clusters = n_used - max(1, round(0.02 * n_used))
-        log.warning("remeshed surface is not watertight (%d bad edges) with %d clusters%s", n_bad, n_used,
+        log.warning("remeshed surface is %s with %d clusters%s", why, n_used,
                     ": retrying with %d" % n_clusters if attempt + 1 < cfg.max_remesh_attempts else "")
     else:
-        raise RuntimeError("remeshed surface is not watertight (%d bad edges) after %d attempts"
-                           % (n_bad, cfg.max_remesh_attempts))
+        raise RuntimeError("remeshed surface is %s after %d attempts: try other surface nodes "
+                           "(geometry.target_nodes)" % (why, cfg.max_remesh_attempts))
     ang = min_angles_deg(mesh)
     log.info("final: %d pts, %d tris, volume %.1f mL, min angle min/mean %.1f/%.1f deg",
              mesh.n_points, mesh.n_cells, mesh.volume / 1000.0, ang.min(), ang.mean())
@@ -119,7 +152,8 @@ def run(cfg):
         if src is None:
             continue
         log.info("%s lung: %s", name, src.name)
-        mesh = remesh(read_surface(src, space="LPS", input_space=cfg.input_space), cfg)
+        mesh = remesh(read_surface(src, space="LPS", input_space=cfg.input_space), cfg,
+                      check_volume_mesh=name == "inflated")    # the volume mesh is the inflated lung's
         write_surface(mesh, cfg.outputs[name], "LPS")
         log.info("wrote %s (LPS)", cfg.outputs[name])
         done.append(cfg.outputs[name])

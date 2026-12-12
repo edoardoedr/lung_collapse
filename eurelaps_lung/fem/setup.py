@@ -146,15 +146,20 @@ def run(cfg):
         log.info("pressure regions on the closest-point displacement (|u| mean %.1f mm, u.n mean %.1f mm, "
                  "negative = inward): K = %s", np.linalg.norm(u, axis=1).mean(), un.mean(), ", ".join(map(str, levels)))
 
-    # 5. volume mesh
+    # 5. volume mesh; structures with a material of their own (model accurate): refined around them, each
+    # tetrahedron with its structure (structures.py)
+    from . import structures
+    grid, local_h = structures.mesh(cfg, (X_ref, tris))
     nodes, tets, surface_nodes = tet_mesh(X_ref, tris, out / "netgen", cfg.mesh_size_mm, cfg.mesh_timeout_s,
-                                          cfg.mesh_optsteps3d)
+                                          cfg.mesh_optsteps3d, local_h, cfg.structures_grading)
+    tet_label, structure_info, structure_mesh = structures.tag(grid, cfg, nodes, tets)
 
     # 6. outputs
     problem = CollapseProblem(nodes=nodes, tets=tets, surface_nodes=surface_nodes, tris=tris,
                               clamped_tri=clamped, target=X_cp, levels=levels, regions=regions,
                               clean_field=u, wall_points=wall_pts, wall_tris=wall_tris,
-                              wall_allow=wall_allow, target_points=T_pts, target_tris=T_tris, **wfield)
+                              wall_allow=wall_allow, target_points=T_pts, target_tris=T_tris, tet_label=tet_label,
+                              **wfield)
     problem.save(out / "problem.npz")
 
     s = polydata(X_ref, tris)
@@ -171,8 +176,8 @@ def run(cfg):
     if has_target:
         write_surface(polydata(T_pts, T_tris), out / "target.vtp", "LPS")
     clamped_nodes = np.isin(np.arange(len(nodes)), surface_nodes[cpts]).astype(np.uint8)
-    vm.write_grid(vm.tet_grid(nodes, tets, {"Clamped": clamped_nodes}, {"SPACE": np.array(["LPS"])}),
-                  out / "volume.vtu")
+    vm.write_grid(vm.tet_grid(nodes, tets, {"Clamped": clamped_nodes}, {"SPACE": np.array(["LPS"])},
+                              **({"cell_data": {"Structure": tet_label}} if len(tet_label) else {})), out / "volume.vtu")
 
     (out / "setup_summary.json").write_text(json.dumps(dict(
         reference=str(cfg.reference), target=str(cfg.target) if has_target else None, anchor=str(cfg.anchor),
@@ -185,6 +190,6 @@ def run(cfg):
         regions=levels.tolist(), wall=str(cfg.wall) if cfg.wall is not None else None, wall_tol_mm=cfg.wall_tol_mm,
         wall_grid_mm=cfg.wall_grid_mm if wfield else None, wall_smoothing_mm=cfg.wall_smoothing_mm if wfield else None,
         volume_nodes=int(len(nodes)), tets=int(len(tets)), mesher="netgen", mesh_size_mm=cfg.mesh_size_mm,
-        mesh_optsteps3d=cfg.mesh_optsteps3d), indent=2))
+        mesh_optsteps3d=cfg.mesh_optsteps3d, structures=structure_info, structures_mesh=structure_mesh), indent=2))
     log.info("wrote %s/ (problem.npz, reference.vtp, volume.vtu%s)", out, ", target.vtp" if has_target else "")
     return out
