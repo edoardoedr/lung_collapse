@@ -226,6 +226,31 @@ def test_find_q0_near_compression_limit():
     return "ratio " + ", ".join(out) + " solves"
 
 
+def test_find_q0_stops_failing_from_rest():
+    """Failures before any converged solve stop the search after forward.FAILS_FROM_REST solves (patient_2 at
+    E 118 Pa, 2026-12-12: 13 halvings, 1 h 47); a failure after a converged solve still halves the step."""
+    from types import SimpleNamespace
+    fc = SimpleNamespace(volume_tol=0.005, max_search_solves=15)
+    n = [0]
+
+    def never(q):
+        n[0] += 1
+        return None, None
+    try:
+        forward.find_q0(never, 0.5, 0.3, fc, slope=3.81)
+        raise AssertionError("no error")
+    except RuntimeError as e:
+        assert n[0] == forward.FAILS_FROM_REST and "3.81" in str(e), (n[0], e)
+    calls = []
+
+    def first_fails(q):                       # the first guess fails, the smaller ones converge
+        calls.append(q)
+        return (None, None) if len(calls) == 1 else (np.zeros(1), 1.0 - q / 1.75)
+    q, _, rec = forward.find_q0(first_fails, 0.5, 0.3, fc)
+    assert abs(rec["reached"] - 0.5) <= fc.volume_tol, rec
+    return "stopped after %d failed solves; first guess failed, then %.3f in %d solves" % (n[0], rec["reached"], len(calls))
+
+
 def test_fit_recovers_parameters():
     """Synthetic target = a forward run; the fit of q0 and E must find the parameters back.
     E 960 / start 2000 at density 200 = the slopes of E 1200 / 2500 at 250 (the test before 2026-11-17)."""
