@@ -299,7 +299,7 @@ def start_by_volume(ctx, problem, model, ph, fc):
         log.info("  q0 %.4f: volume %.1f %% of the inflated one", q0, 100 * r)
         return Us, r
 
-    q0, _, search = find_q0(solve, target, ph.nu.value, fc)
+    q0, _, search = find_q0(solve, target, ph.nu.value, fc, slope)
     q_tri = np.where(free, q0 + slope * model.hn, np.nan)
     solver.set_state(solver.get_state(), sign * q_tri, body)
     return q_tri, search

@@ -72,7 +72,7 @@ def run(cfg):
                                "element inverted, beyond the compression barrier or out of the wall grid; maxit = "
                                "not converged); a smaller solver.min_load_step or more load_steps may get through" % q0)
     else:
-        q0, Us, search = find_q0(solve, ph.volume_ratio, nu, fc)
+        q0, Us, search = find_q0(solve, ph.volume_ratio, nu, fc, model.slope_of_E(ph.E_Pa.value))
     x = np.array([q0])
     q_tri = level.q_tri(x)
     physics = model.describe(level, x)
@@ -87,20 +87,33 @@ def run(cfg):
     return cfg.run_dir
 
 
-def find_q0(solve, target, nu, fc):
+FAILS_FROM_REST = 4                                             # failed solves before any converged one: stop
+
+
+def find_q0(solve, target, nu, fc, slope=0.0):
     """q0 with volume ratio `target` (tolerance fc.volume_tol): (q0, displacement, search record).
     First guess from the hydrostatic response, 1 - V/V0 = q / (K/E); then secant steps kept inside
     the bracket; a failed solve halves the step from the last good q0 (a solve out of time stops the
-    run instead: see run)."""
+    run instead: see run). FAILS_FROM_REST failures before any converged solve stop the search (q0 is then
+    1/16 of the first guess): what fails is the part of the load that does not scale with q0, the gravity
+    gradient `slope` (s_g = rho g L / E), and halving q0 does not reduce it (patient_2 at E 118 Pa, slope 3.81,
+    13 halvings down to q0 0.0002 in 1 h 47, 2026-12-12)."""
     K = 1.0 / (3.0 * (1.0 - 2.0 * nu))
     lo = (0.0, 1.0)                                             # (q0, ratio) with ratio > target
     hi = None                                                   # ... with ratio < target
     good = None                                                 # last converged (q0, Us, ratio)
     q = max((1.0 - target) * K, 1e-3)
     history = []
+    fails = 0
     for _ in range(fc.max_search_solves):
         Us, r = solve(q)
         if Us is None:
+            fails += 1
+            if good is None and fails >= FAILS_FROM_REST:
+                raise RuntimeError(
+                    "volume search: the first %d solves failed, down to q0 %.4f: the load that does not scale with q0, "
+                    "the gravity gradient (slope %.2f p/E = rho g L / E), is likely too large for this model: E too "
+                    "low (a rule extrapolated beyond its patients?)" % (fails, q, slope))
             base = good[0] if good is not None else 0.0
             q = base + 0.5 * (q - base)
             if abs(q - base) < 1e-4:
