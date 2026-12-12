@@ -124,7 +124,9 @@ def cached_rows(cache, dataset, case, folder, mid_mm):
     """case_rows, read from / written to the cache folder."""
     f = os.path.join(cache, os.path.basename(os.path.dirname(folder)), case + ".json")   # per centreline folder
     if os.path.isfile(f):
-        return json.load(open(f))
+        rows = json.load(open(f))
+        if all("branch_length_mm" in r for r in rows):           # older cache files lack it: read again
+            return rows
     rows = case_rows(dataset, case, folder, mid_mm)
     os.makedirs(os.path.dirname(f), exist_ok=True)
     json.dump(rows, open(f + ".tmp", "w"))
@@ -153,12 +155,13 @@ def case_rows(dataset, case, folder, mid_mm):
         for (g, s), v in sorted(acc.items()):
             r, L = np.array(v).T
             rows.append(dict(dataset=dataset, case=case, tree=t, generation=g, side=s, branches=len(v),
-                             length_mm=round(float(L.sum()), 1), radius_mm=round(wmedian(r, L), 3)))
+                             length_mm=round(float(L.sum()), 1), radius_mm=round(wmedian(r, L), 3),
+                             branch_length_mm=round(float(np.median(L)), 2)))
     return rows
 
 
-def ratios(rows, num_side, min_len):
-    """{(tree, generation): [radius ratio num / other side per case]}; num_side(case) -> 'L' / 'R' / None."""
+def ratios(rows, num_side, min_len, key="radius_mm"):
+    """{(tree, generation): [ratio of `key`, num / other side, per case]}; num_side(case) -> 'L' / 'R' / None."""
     by = defaultdict(dict)
     for r in rows:
         by[(r["dataset"], r["case"], r["tree"], r["generation"])][r["side"]] = r
@@ -169,7 +172,7 @@ def ratios(rows, num_side, min_len):
             continue
         b = "R" if a == "L" else "L"
         if s[a]["length_mm"] >= min_len and s[b]["length_mm"] >= min_len:
-            out[(t, g)].append(s[a]["radius_mm"] / s[b]["radius_mm"])
+            out[(t, g)].append(s[a][key] / s[b][key])
     return out
 
 
@@ -214,60 +217,67 @@ def main():
         w.writeheader()
         w.writerows(rows)
 
-    cohort = ratios([r for r in rows if r["dataset"] in COHORT], lambda c: collapsed_side.get(c), a.min_length)
     infl = [r for r in rows if r["dataset"] not in COHORT]
-    normal_LR = ratios(infl, lambda c: "L", a.min_length)
     G = a.gen_max
-    corrected = defaultdict(dict)              # (tree, generation) -> {cohort case: corrected ratio}
-    for t in TREES:
-        for g in range(1, G + 1):
-            n = normal_LR.get((t, g), [])
-            if not n:
-                continue
-            nm = np.median(n)
-            by = defaultdict(dict)
-            for r in rows:
-                if r["dataset"] in COHORT and r["tree"] == t and r["generation"] == g:
-                    by[r["case"]][r["side"]] = r
-            for case, s in by.items():
-                a_ = collapsed_side.get(case)
-                if a_ is None or "L" not in s or "R" not in s:
+    per_case = {}
+    for key, what in (("radius_mm", "radius"), ("branch_length_mm", "median branch length")):
+        cohort = ratios([r for r in rows if r["dataset"] in COHORT], lambda c: collapsed_side.get(c), a.min_length, key)
+        normal_LR = ratios(infl, lambda c: "L", a.min_length, key)
+        corrected = defaultdict(dict)          # (tree, generation) -> {cohort case: corrected ratio}
+        for t in TREES:
+            for g in range(1, G + 1):
+                n = normal_LR.get((t, g), [])
+                if not n:
                     continue
-                b_ = "R" if a_ == "L" else "L"
-                if s[a_]["length_mm"] < a.min_length or s[b_]["length_mm"] < a.min_length:
+                nm = np.median(n)
+                by = defaultdict(dict)
+                for r in rows:
+                    if r["dataset"] in COHORT and r["tree"] == t and r["generation"] == g:
+                        by[r["case"]][r["side"]] = r
+                for case, s in by.items():
+                    a_ = collapsed_side.get(case)
+                    if a_ is None or "L" not in s or "R" not in s:
+                        continue
+                    b_ = "R" if a_ == "L" else "L"
+                    if s[a_]["length_mm"] < a.min_length or s[b_]["length_mm"] < a.min_length:
+                        continue
+                    raw = s[a_][key] / s[b_][key]
+                    # normal L/R of the same sides: left collapsed -> / (L/R), right collapsed -> x (L/R)
+                    corrected[(t, g)][case] = raw / nm if a_ == "L" else raw * nm
+
+        print("\n===== %s ratio per generation (1-%d): median over cases [n]" % (what, G))
+        print("  cohort = collapsed / contralateral side; normal L/R = inflated CTs, left / right;")
+        print("  corrected = each cohort case divided by the normal ratio of the same sides")
+        for t in TREES:
+            print("\n%s" % t)
+            print("  gen   cohort       normal L/R     corrected")
+            for g in range(1, G + 1):
+                c, n, k = cohort.get((t, g), []), normal_LR.get((t, g), []), list(corrected[(t, g)].values())
+                if not c:
                     continue
-                raw = s[a_]["radius_mm"] / s[b_]["radius_mm"]
-                # normal L/R of the same sides: left collapsed -> / (L/R), right collapsed -> x (L/R)
-                corrected[(t, g)][case] = raw / nm if a_ == "L" else raw * nm
+                print("  %3d   %.2f [%2d]    %.2f [%3d]     %.2f [%2d]" % (
+                    g, np.median(c), len(c), np.median(n) if n else float("nan"), len(n),
+                    np.median(k) if k else float("nan"), len(k)))
+        per_case[key] = {(case, t): np.median(v) for t in TREES for case in collapsed_side
+                         for v in [[corrected[(t, g)][case] for g in range(1, G + 1) if case in corrected[(t, g)]]] if v}
 
-    print("\nradius ratio per generation (1-%d): median over cases [n]" % G)
-    print("  cohort = collapsed / contralateral side; normal L/R = inflated CTs, left / right;")
-    print("  corrected = each cohort case divided by the normal ratio of the same sides; area = corrected^2")
-    for t in TREES:
-        print("\n%s" % t)
-        print("  gen   cohort       normal L/R     corrected    area")
-        for g in range(1, G + 1):
-            c, n, k = cohort.get((t, g), []), normal_LR.get((t, g), []), list(corrected[(t, g)].values())
-            if not c:
-                continue
-            cm = np.median(k) if k else float("nan")
-            print("  %3d   %.2f [%2d]    %.2f [%3d]     %.2f [%2d]    %.2f" % (
-                g, np.median(c), len(c), np.median(n) if n else float("nan"), len(n), cm, len(k), cm ** 2))
-
-    print("\nper patient: median over generations 1-%d of the corrected ratio (each generation one vote) [generations]" % G)
-    cases = sorted({c for d in corrected.values() for c in d})
-    print("  %-11s %s" % ("patient", "".join("%-16s" % t for t in TREES)))
-    summary = {t: [] for t in TREES}
-    for case in cases:
+    print("\n===== per patient: median over generations 1-%d of the corrected ratios (each generation one vote)" % G)
+    print("  r = radius, l = median branch length; J ~ r^2 l (lumen volume ratio)")
+    print("  %-11s %s" % ("patient", "".join("%-22s" % t for t in TREES)))
+    acc = {t: [] for t in TREES}
+    for case in sorted(collapsed_side):
         cells = []
         for t in TREES:
-            v = [corrected[(t, g)][case] for g in range(1, G + 1) if case in corrected[(t, g)]]
-            if v:
-                summary[t].append(np.median(v))
-            cells.append("%.2f [%d]" % (np.median(v), len(v)) if v else "-")
-        print("  %-11s %s" % (case, "".join("%-16s" % c for c in cells)))
-    print("  %-11s %s" % ("median", "".join("%-16s" % ("%.2f (area %.2f)" % (np.median(v), np.median(v) ** 2) if v else "-")
-                                            for v in summary.values())))
+            r, l = per_case["radius_mm"].get((case, t)), per_case["branch_length_mm"].get((case, t))
+            if r is None or l is None:
+                cells.append("-")
+                continue
+            acc[t].append((r, l, r * r * l))
+            cells.append("r %.2f l %.2f J %.2f" % (r, l, r * r * l))
+        if any(c != "-" for c in cells):
+            print("  %-11s %s" % (case, "".join("%-22s" % c for c in cells)))
+    print("  %-11s %s" % ("median", "".join("%-22s" % ("r %.2f l %.2f J %.2f" % tuple(np.median(np.array(v), axis=0))
+                                                       if v else "-") for v in acc.values())))
     print("\ntable: %s" % a.out)
 
 

@@ -797,6 +797,22 @@ Everything rebuilt by the pipeline (`ct` → `fem_setup`, `JOBS=4`, 7 min), Netg
 - So the 10 mm model with the v3 rule stays the fast prediction (same accuracy, consistent E for its mesh); `calibration/E_v4.json` is the reference E for models on 3.5 mm meshes (model accurate: parenchyma at 3.5 mm + vessels), where E must be close to the converged value.
 - The three patients at a bound (karl10 +2.29, karl18 +2.40, karl23 +6.64 mm in leave-one-out) are the same as in v3: not a mesh effect.
 
+### 7n. Trees calibre in the collapsed lung, from the centrelines (server, 2026-12-12, `scripts/tree_side_radius.py --gen-max 8`, `analysis/tree_side_radius.csv` on the server)
+
+Radius per generation and side from the thalweg topology alone (branch `avg_radius`, length-weighted median; side from the first-generation ancestor; no surfaces), collapsed side / contralateral side of the pneumothorax CT, divided by the normal left / right ratio of the same generation in inflated CTs (`thalweg_wall_2026-12`: 150 Luna16 + IDC, TotalSegmentator; 114–217 cases per generation). Corrected radius ratio, cohort median [patients]:
+
+| gen | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| airways | 0.97 [6] | 0.70 [2] | 0.90 [10] | 0.89 [11] | 0.95 [11] | 0.98 [11] | 0.98 [11] | 1.00 [11] |
+| arteries | 0.94 [11] | 0.68 [10] | 0.75 [14] | 0.90 [14] | 0.99 [14] | 0.98 [14] | 1.01 [14] | 1.00 [14] |
+| veins | 1.10 [12] | 1.08 [15] | 0.99 [15] | 0.99 [15] | 1.01 [15] | 0.99 [15] | 1.02 [15] | 0.99 [15] |
+
+Per patient (median over generations 1–8, one vote each), cohort median: airways 0.95 (area 0.89), arteries 0.94 (area 0.88), veins 1.00; no visible trend with the collapse % (karl20 and patient_1, 58 %: 0.89–0.94, as karl01 at 25 %). patient_2: one generation only (its trees are almost absent in the collapsed lung).
+
+- **The trees keep their calibre:** an isotropic shrinkage with the lung (median collapse 47 %, J 0.53) would give a radius ratio J^(1/3) ≈ 0.81 (area 0.65); measured 0.94–1.00. Agrees with the ratio sensitivity (NEXT.md: the ASSD falls with the ratio up to 30×): radially, the trees are much stiffer than the parenchyma.
+- Generations 2–3 (arteries 0.68–0.75, airways 0.70 on 2 patients) are where left and right anatomy differ most (normal L/R 0.60–0.85): the correction is least reliable there.
+- **Limits:** distal radii are near the voxel size (pulled towards 1); in the collapsed lung the segmentation misses branches (karl04 arteries gen 4: 11 vs 35), which favours the visible, larger ones and shifts the generation numbering; the vessel calibre also depends on the blood pressure and on the perfusion of the collapsed lung, not only on stiffness; the central generations lie near the hilum, where the parenchyma compresses less than on average. The radius says nothing about the axial shortening: the script now also gives the median branch length ratio and J ≈ r² l (not run yet).
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).
