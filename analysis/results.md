@@ -994,6 +994,22 @@ Leave-one-out ASSD [mm] on the same 12 patients as above (no karl10, karl18, kar
 - Cost: the fraction runs on the mesh without the trees (no remeshing); the three campaigns of 16 fits + 16 predictions ran one after the other in one session at `--jobs 2`.
 
 
+### 7p. Apple Accelerate sparse LU as the linear solver on a Mac (Mac M2, macOS 26.5, 2026-12-13)
+
+Why: the Accurate (fraction) model in 3D Slicer on a Mac (CPU, SuperLU in symmetric mode) did not finish its first solve on karl04 in 8 min (190 k tetrahedra at 3.5 mm). The cost is the sparse factorisation. Accelerate (macOS's own, multithreaded) has a sparse LU since macOS 15.5, without a Python binding: `fem/solvers/accelerate.c` (ordering + symbolic analysis once per pattern, numeric LU, solve with many right-hand sides), built into `libaccsparse.dylib` (universal arm64 + x86_64, shipped with the package), called by ctypes from `fem/solvers/accelerate.py`; `linear_solver: "accelerate"`, first of the host order in `device.py`.
+
+Tangents of converged fits (one assembly at the run's state, float64, free dofs; nearly symmetric: |A − Aᵀ| / |A| 9e-4, the follower pressure), random right-hand side; time of one factorisation (Accelerate: numeric, after a symbolic analysis made once per run) and relative residual:
+
+| mesh | dofs | nnz | SuperLU symmetric (`superlu_sym`) | Accelerate LU, METIS | symbolic (once) |
+|---|---|---|---|---|---|
+| karl04 FEM_v3, 10 mm (fast) | 3 438 | 0.13 M | 0.1 s | 0.01 s | 0.02 s |
+| karl01 FEM_v4, 3.5 mm | 34 974 | 1.5 M | 9.6 s | 0.22 s | 0.47 s |
+| karl04 FEM_v4, 3.5 mm (= Accurate in Slicer) | 95 754 | 4.2 M | 137 s | 1.85 s | 1.9 s |
+
+- Residuals 1e-14 for all (SuperLU the same). Orderings on karl04 3.5 mm: METIS 1.85 s, MT-METIS (Accelerate's default for LU on macOS 26) 4.4 s, AMD 7.1 s; LU with full threshold pivoting 3.7 s. UMFPACK (scikit-umfpack, 32-bit indices) runs out of memory on that matrix. A solve with 30 right-hand sides (the fit Jacobian) 0.21 s.
+- **Whole solves** (torch core on the CPU, float64, a run's load from rest): karl04 10 mm (fast) 11.3 s → 6.2 s (linear 5.1 → 0.8 s, 105 / 99 Newton iterations), the surface equal to 1e-13 mm; karl01 3.5 mm 42 s with Accelerate (linear 14 s for 57 factorisations, assembly 27 s; SuperLU would spend ~9 min in 57 factorisations), equal to the server's fit to 2e-6 mm. With Accelerate the assembly is what remains (torch on the CPU, ~1.9 s per tangent on karl04 3.5 mm).
+- The dylib loads in 3D Slicer 5.13 (ARM) and 5.12 (x86_64 under Rosetta). On macOS < 15.5 or another system the module raises ImportError and the standard takes the next solver.
+
 ## 8. Evidence behind the design choices
 
 - **No alignment, `plane` loss** (2026-10-05, registered setup): with `hilum_rigid` alignment karl04 was 14.6 mm from the real collapsed surface, against 3.1–3.3 mm unaligned with the plane loss; the alignment rotated the target ~16° and put up to 22 target points beyond the wall (20.6 mm).

@@ -28,15 +28,17 @@ def test_device_order():
 def test_linear_order():
     fake(solvers=("cudss", "pardiso", "umfpack", "superlu_sym", "scipy"))
     assert D.resolve_linear(None, cuda=True) == "cudss" and D.resolve_linear("auto", cuda=False) == "pardiso"
-    fake(solvers=("umfpack", "superlu_sym", "scipy"))                        # the research Mac
+    fake(solvers=("accelerate", "umfpack", "superlu_sym", "scipy"))          # the research Mac
+    assert D.resolve_linear(None, False) == "accelerate" and D.resolve_linear(None, True) == "umfpack"
+    fake(solvers=("umfpack", "superlu_sym", "scipy"))                        # macOS < 15.5
     assert D.resolve_linear(None, False) == "umfpack" and D.resolve_linear(None, True) == "umfpack"
-    fake(solvers=("superlu_sym", "scipy"))                                   # 3D Slicer
+    fake(solvers=("superlu_sym", "scipy"))                                   # 3D Slicer, not a Mac
     assert D.resolve_linear(None, False) == "superlu_sym" and D.resolve_linear("scipy") == "scipy"
 
 
 def test_linear_errors():
     fake(solvers=("superlu_sym", "scipy"))
-    for bad, cuda in (("cudss", False), ("pardiso", False), ("mumps", False)):
+    for bad, cuda in (("cudss", False), ("pardiso", False), ("accelerate", False), ("mumps", False)):
         try:
             D.resolve_linear(bad, cuda)
         except ValueError:
@@ -50,6 +52,34 @@ def test_available():
     assert a["devices"] == ["mps", "cpu"] and a["linear_solvers"] == ["umfpack", "superlu_sym", "scipy"]
     assert a["default"] == {"device": "mps", "dtype": "float32", "linear_solver": "umfpack"}
     return a["default"]
+
+
+def test_accelerate_lu():
+    """The real Accelerate LU (on a Mac with macOS >= 15.5; skipped elsewhere) against SciPy, the
+    ordering kept for a matrix with the same pattern and redone for another."""
+    try:
+        from eurelaps_lung.fem.solvers.accelerate import AccelerateLU
+    except ImportError as e:
+        print("  skipped:", e)
+        return
+    import numpy as np
+    import scipy.sparse as sp
+    from scipy.sparse.linalg import spsolve
+    n = 600
+    A = (sp.random(n, n, density=0.01, random_state=2, format="csr") + sp.eye(n) * 3.0).tocsr()
+    B = np.random.default_rng(1).standard_normal((n, 3))
+    lu = AccelerateLU()
+    X = lu.factorize(A)(B)
+    assert np.abs(X - spsolve(A.tocsc(), B)).max() < 1e-12 and X.shape == B.shape
+    x = lu.factorize(A * 2.0)(B[:, 0])
+    assert x.shape == (n,) and np.abs(x - X[:, 0] / 2).max() < 1e-12 and lu.symbolic_count == 1
+    A2 = A + sp.eye(n, k=5) * 0.1
+    assert np.abs(A2 @ lu.factorize(A2)(B[:, 1]) - B[:, 1]).max() < 1e-12 and lu.symbolic_count == 2
+    try:
+        lu.factorize(sp.csr_matrix((n, n)) + sp.eye(n, k=1))           # singular
+    except RuntimeError:
+        return
+    raise AssertionError("singular matrix factorised")
 
 
 if __name__ == "__main__":

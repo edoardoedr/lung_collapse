@@ -12,13 +12,16 @@ The Warp core picks its own device (wp.get_device: cuda if available).
     linear_solver (solver.linear_solver)
                                     null = the first installed of LINEAR_ORDER[cuda | host]:
                                     cudss > pardiso > umfpack > superlu_sym on a CUDA device,
-                                    pardiso > umfpack > superlu_sym otherwise
+                                    accelerate > pardiso > umfpack > superlu_sym otherwise
 
 Why this order (analysis/results.md 7j, karl04, 3.4k free dofs): cuDSS on the server GPU; MKL Pardiso
 on x86 CPUs; UMFPACK 25 ms vs SuperLU 65 ms per factorisation on an M2, but GPL and no wheels
 (scikit-umfpack from conda-forge: research machines, never a dependency); SuperLU in symmetric mode
-48 ms, in SciPy, so everywhere (3D Slicer). mps is not faster than the cpu at this mesh size, and its
-float32 assembly moves the surface by ~1e-5 mm: it is used by the user's choice.
+48 ms, in SciPy, so everywhere. Apple Accelerate's sparse LU (macOS >= 15.5, accelerate.py: shipped
+with the package, so also in 3D Slicer on a Mac) is first on the host: on the 3.5 mm meshes of the
+tree models it factorises in 1.9 s what SuperLU does in 137 s (karl04, 96k dofs, results 7p). mps
+is not faster than the cpu at this mesh size, and its float32 assembly moves the surface by ~1e-5 mm:
+it is used by the user's choice.
 
 `available()` lists what this machine has (for a device selector, e.g. the Slicer extension).
 torch is imported only inside the functions: this module imports without it.
@@ -33,11 +36,11 @@ DEVICE_ORDER = ("cuda", "mps", "cpu")
 DTYPES = ("float64", "float32")
 FLOAT32_NEWTON_TOL = 1e-6        # smallest newton_tol with a float32 assembly (results 7j)
 
-LINEAR_SOLVERS = ("cudss", "pardiso", "umfpack", "superlu_sym", "scipy")
+LINEAR_SOLVERS = ("cudss", "accelerate", "pardiso", "umfpack", "superlu_sym", "scipy")
 LINEAR_ORDER = {"cuda": ("cudss", "pardiso", "umfpack", "superlu_sym"),
-                "host": ("pardiso", "umfpack", "superlu_sym")}
-LINEAR_MODULES = {"cudss": "nvmath", "pardiso": "pypardiso", "umfpack": "scikits.umfpack",
-                  "superlu_sym": "scipy", "scipy": "scipy"}
+                "host": ("accelerate", "pardiso", "umfpack", "superlu_sym")}
+LINEAR_MODULES = {"cudss": "nvmath", "accelerate": "eurelaps_lung.fem.solvers.accelerate",
+                  "pardiso": "pypardiso", "umfpack": "scikits.umfpack", "superlu_sym": "scipy", "scipy": "scipy"}
 
 
 # ---- devices ----

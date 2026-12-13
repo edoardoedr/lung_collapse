@@ -39,4 +39,4 @@ eurelaps-predict = "eurelaps_lung.predict:main"
 include = ["eurelaps_lung*"]
 
 [tool.setuptools.package-data]
-eurelaps_lung = ["data/*.json"]
+eurelaps_lung = ["data/*.json", "fem/solvers/accelerate.c", "fem/solvers/libaccsparse.dylib"]   # Accelerate LU (macOS)

@@ -22,7 +22,7 @@ options: the GetFEMSolver ones (order must be 1), plus
                  force law (wall_stiffness, wall_eps), tangent a_i [w' grad phi grad phi^T + w
                  Hess phi] (exact). Contact is part of the one Newton solve: no rounds, no
                  linearisation to keep, and the Jacobian is exact
-  linear_solver  None (auto) | cudss | pardiso | umfpack | superlu_sym | scipy: the choice and its
+  linear_solver  None (auto) | cudss | accelerate | pardiso | umfpack | superlu_sym | scipy: the choice and its
                  rules are in device.py (resolve_linear, LINEAR_ORDER)
   newton_reuse   0 (default) = a new tangent and factorisation at every Newton iteration (GetFEM's
                  Newton). r > 0 = modified Newton (Domenico Riggio's branch, 2026-12-09): after a full
@@ -193,6 +193,7 @@ class LinearSolver:
 
     def __init__(self, backend, cuda):
         self.backend = resolve_linear(backend, cuda)     # the rules: device.py
+        self._accelerate = None                         # accelerate: its symbolic analysis (one per pattern)
         self.fallbacks = 0                              # superlu_sym factorisations redone by scipy;
         #                                                 DeviceTangent: solves redone by a one-shot cuDSS
 
@@ -207,11 +208,17 @@ class LinearSolver:
         """A function B -> A^-1 B (vector or matrix) that keeps the factorisation (newton_reuse).
         superlu_sym / scipy: SuperLU's factor; umfpack: UMFPACK's for one right-hand side, SuperLU
         (symmetric mode, made on first use) for many; cudss / pardiso on the host: solved anew at each
-        call; a DeviceTangent: its own (refactorised only when its values changed)."""
+        call; accelerate: its LU (the ordering made once per sparsity pattern); a DeviceTangent: its
+        own (refactorised only when its values changed)."""
         if not sp.issparse(A):
             return A.solve
         if self.backend in ("cudss", "pardiso"):
             return lambda B: self._solve_once(A, B)
+        if self.backend == "accelerate":                 # Apple Accelerate LU, ordering kept per pattern
+            if self._accelerate is None:
+                from .accelerate import AccelerateLU
+                self._accelerate = AccelerateLU()
+            return self._accelerate.factorize(A)
         A = A.tocsc()
         cache = {}
 
