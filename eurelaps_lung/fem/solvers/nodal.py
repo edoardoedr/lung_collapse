@@ -24,7 +24,8 @@ options: the GetFEMSolver ones (order must be 1), plus
                  linearisation to keep, and the Jacobian is exact
   linear_solver  None (auto) | cudss | accelerate | pardiso | umfpack | superlu_sym | scipy: the choice and its
                  rules are in device.py (resolve_linear, LINEAR_ORDER)
-  newton_reuse   0 (default) = a new tangent and factorisation at every Newton iteration (GetFEM's
+  newton_reuse   None (default) = the platform's rule (device.resolve_reuse: 0.8 with accelerate on a
+                 large mesh, else 0). 0 = a new tangent and factorisation at every Newton iteration (GetFEM's
                  Newton). r > 0 = modified Newton (Domenico Riggio's branch, 2026-12-09): after a full
                  step (line search alpha 1) that brings |R|_1 below r x the last, the next iteration
                  keeps the factorisation and skips the tangent assembly. The residual and the
@@ -74,7 +75,7 @@ from ..wall_field import penalty
 from .base import ForwardSolver
 from .common import DEFAULTS as GETFEM_DEFAULTS
 from .common import adaptive_path, ramps, wall_gap_change
-from .device import resolve_linear
+from .device import resolve_linear, resolve_reuse
 
 log = logging.getLogger(__name__)
 
@@ -91,7 +92,7 @@ class _QuietNvmath(logging.Filter):
 
 logging.getLogger().addFilter(_QuietNvmath())
 
-DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None, "newton_reuse": 0.0, "newton_reuse_max": 4}
+DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None, "newton_reuse": None, "newton_reuse_max": 4}
 
 
 def barrier_terms(F, G, V, phi, kappa, onset, compute_K):
@@ -547,6 +548,11 @@ class NodalSolver(ForwardSolver):
             return self._fail("inverted")
         res = np.abs(R[f]).sum()
         crit, it = res, 0
+        if o["newton_reuse"] is None:                            # the platform's rule, once (device.py)
+            o["newton_reuse"] = resolve_reuse(self.lin.backend, self.nfree)
+            if o["newton_reuse"]:
+                log.info("%s: modified Newton (newton_reuse %g, at most %d in a row): linear solver %s, %d free dofs",
+                         self.name, o["newton_reuse"], o["newton_reuse_max"], self.lin.backend, self.nfree)
         reuse, cap = float(o["newton_reuse"] or 0.0), int(o["newton_reuse_max"] or 0)
         lu, n_reused = None, 0                                   # modified Newton (newton_reuse)
         if self.trace is not None:

@@ -23,6 +23,16 @@ tree models it factorises in 1.9 s what SuperLU does in 137 s (karl04, 96k dofs,
 is not faster than the cpu at this mesh size, and its float32 assembly moves the surface by ~1e-5 mm:
 it is used by the user's choice.
 
+    newton_reuse (solver.newton_reuse)
+                                    null = REUSE (0.8) with accelerate on a mesh of at least
+                                    REUSE_MIN_DOFS free dofs (the factorisation ~10x an assembly there),
+                                    else 0 (fast model; cuDSS / Pardiso, where it made patient_2's first
+                                    solve fail on the server GPU, 2026-12-11)
+
+Modified Newton on a Mac (results 7p): karl04 accurate (98k dofs, Metal + Accelerate) the collapse step
+965 -> 749 s, the surface within 1e-5 mm; on the 10 mm mesh the factorisation costs less than an
+assembly and the reuse does not pay (results 7j).
+
 `available()` lists what this machine has (for a device selector, e.g. the Slicer extension).
 torch is imported only inside the functions: this module imports without it.
 """
@@ -122,6 +132,15 @@ def resolve_linear(backend=None, cuda=False):
     if not linear_available(backend):
         raise ValueError("linear_solver %s: its library is not installed (%s)" % (backend, LINEAR_MODULES[backend]))
     return backend
+
+
+REUSE = 0.8
+REUSE_MIN_DOFS = 30000
+
+
+def resolve_reuse(backend, n_free):
+    """newton_reuse null: REUSE with accelerate on n_free >= REUSE_MIN_DOFS, else 0."""
+    return REUSE if backend == "accelerate" and n_free >= REUSE_MIN_DOFS else 0.0
 
 
 # ---- what this machine has ----

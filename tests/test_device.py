@@ -54,6 +54,13 @@ def test_available():
     return a["default"]
 
 
+def test_reuse_rule():
+    """newton_reuse null: modified Newton only with accelerate on a large mesh."""
+    assert D.resolve_reuse("accelerate", 98433) == D.REUSE == 0.8
+    assert D.resolve_reuse("accelerate", 3438) == 0.0                     # fast model
+    assert D.resolve_reuse("cudss", 98433) == 0.0 == D.resolve_reuse("superlu_sym", 98433)
+
+
 def test_accelerate_lu():
     """The real Accelerate LU (on a Mac with macOS >= 15.5; skipped elsewhere) against SciPy, the
     ordering kept for a matrix with the same pattern and redone for another."""
