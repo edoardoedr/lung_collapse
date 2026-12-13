@@ -18,21 +18,6 @@ Done (2026-12-02 → 12-13; METHODOLOGY.md 3.3, 3.4.2, 5.1; analysis/results.md 
 
 **Current references** (0.6.0): model fast = campaign v3 (`FEM_v3_{HD,CZ}`, 10 mm, `fitE_on003` / `loo_on003`, `data/rules.json`; analysis/results.md 7g–7h); model fraction = `FEM_v4_vessels_{HD,CZ}` (3.5 mm, `fitE_frac100` / `loo_frac100b`, `data/rules_fraction.json`; results 7o); model conforming = the same folders, `fitE_r100` / `loo_r100b`. Campaign v4 (3.5 mm, no trees, `calibration/E_v4.json`, results 7m) is the trees' baseline. `FEM_v2` stays as the reference of the old calibration.
 
-- [ ] **karl17 hilum on the inflated lung** (airways ring 76 mm, veins 57 mm from the hilum; also karl20, veins ring): look at `FEM_v3_HD/karl17/hilum/rings.vtp` + `hilum_anchor.mrk.json` in Slicer; fix the ring choice or accept it as a case where the extension must warn. It is the main source of the rule scatter.
-- [ ] Compression barrier (METHODOLOGY.md 3.4.1, analysis/results.md 5j–5k):
-  - C2: the model's collapsed density ρ̄₀ / J by antero-posterior thirds against the CT (results 5e: posterior / anterior 1.1–2.4).
-  - [x] C3 (2026-12-03, results 7i): at 12 mmHg the lung goes to the compression limit, the final volume is set by φ (CT density, emphysema), the collapse % hardly by E (≤ 5 points over E 0.7–2 kPa), the shape by 2–8 mm. All 24 converge (turned inflated).
-  - [x] Decided (user, 2026-12-03): **E fixed at 1.2 kPa in the pressure-driven mode** (collapse % reliable, a few mm on the shape; the rule is calibrated on pneumothoraces, not on insufflation).
-  - [x] Implemented (2026-12-03): `predict.PRESSURE_E_PA`; the extension sets E 1200 Pa when driven by the pressure (it passes `--E`, so it works with 0.3.1).
-  - C4: karl08, karl17 with `physics.emphysema=false`: how much the trapped air changes the final volume.
-
-## Data
-
-- [ ] **Re-segment** (results 5h, labelmaps `results/<p>/qa_segmentation.nrrd`; `04_Data/Patients_status.xlsx`, column "Segmentation check"): karl10 collapsed lung (heart / mediastinum inside); karl17, karl24 (and karl18) cavity base (diaphragm / abdomen inside); karl23 contralateral (right) lobes (dark clusters outside the lung). Then on the server `check_inputs geometry hilum fem_setup`, `fit_final`, `pred`; locally `scripts/ct_density.py --config ... --write-config`; recalibrate the E rule if a patient enters the E bounds.
-- [ ] Decide (user): the pleural effusion of patient_1 and patient_2: leave it in the cavity, or remove it from the wall.
-- [ ] **patient_6, the only real inflated / collapsed pair:** segment the left pleural cavity of `patient_6_3`; rigid registration 6_1 → 6_3 (right lung / airways). It measures the error of using the cavity as the reference (true collapse %, cavity vs true lung volume and shape) and gives one more patient.
-- [ ] karl21: segment the left cavity and the collapsed lung (the CT exists).
-- [ ] Emphysema: the phase of the CTs (inspiration or not: LAA% depends on it).
 
 ## Model
 
@@ -41,11 +26,9 @@ Done (2026-12-02 → 12-13; METHODOLOGY.md 3.3, 3.4.2, 5.1; analysis/results.md 
 ## 3D Slicer extension and package
 
 - [ ] The inflated-lung CT mode (`ct` step without the collapsed lung) has never seen a real preoperative CT: check it when one is available.
-- [ ] Open: hilum clamp from the airways only, or the vessels required too (the extension needs them segmented).
 - [ ] **float32 / mps** (`solver.options.dtype`, 2026-12-09/10, results 7j): forward checked (server cuda: karl04, patient_2, karl08, ≤ 5e-5 mm at `newton_tol` 1e-6, now the float32 floor; Mac M2 mps: 1.2e-5 mm). Still to do: a float32 `fitE` + leave-one-out against `fitE_on003` / `loo_on003` (the Mac standard is now mps float32: the colleague's fits run in float32); karl23 from rest with a finer load path (`solver.load_steps=16 solver.min_load_step=0.00390625`); a looser `newton_tol` in float64 (`tol_*_f64.txt`).
 - [ ] Platform standard (2026-12-10): run it once on the server (`linear_solver` null must still pick cuDSS, `solver_stats.linear_fallbacks` 0) and in Slicer on Windows / Linux (cpu + SuperLU symmetric, or Pardiso if installed); Slicer on a Mac (ARM, CPU) done 2026-12-13 with 0.6.0.
 - [ ] **Accurate (fraction) in Slicer is slow on a Mac** (2026-12-13, karl04 in Slicer 5.13 ARM, CPU + SuperLU: 190 k tetrahedra at 3.5 mm against 4.9 k at 10 mm, the first solve not done after 8 min; fast 1.6 min with the geometry). The cost is the sparse factorisation (Metal does not help: assembly only, float32). Options: (1) Apple Accelerate's sparse solvers (CPU, multithreaded, AMX; no Python binding: a small wrapper; the tangent is not symmetric: QR, or LU if Accelerate has one): benchmark first on karl04's 3.5 mm tangent against SuperLU, integrate as a `linear_solver` in `fem/solvers/device.py` only if ≥ 3–5×; (2) cuDSS (`nvmath-python`) installed by the extension on NVIDIA machines; (3) the fraction calibrated on a coarser mesh (6–7 mm: F3 again on the server, the leave-one-out must stay ~6.5 mm). Also: one complete Accurate run in Slicer (end to end not seen yet).
-- [ ] Future tests: a surface remesh without pyacvd (Netgen's STL remesh or gmsh, GPL) if pyacvd breaks in Slicer (different surface nodes: the calibration must be redone).
 
 ## Towards the GNN
 
