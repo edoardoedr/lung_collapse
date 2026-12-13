@@ -208,7 +208,7 @@ def target_collapse_percent(cfg):
 #               reference the fraction was validated against (research; slower); data/rules_conforming.json
 # pressure_E_Pa: E of a run driven by p0 without E. fast: PRESSURE_E_PA (results 7i); the models with the trees:
 # their rule's E at the collapse % where the fast rule gives PRESSURE_E_PA (33 %), the same place in their own
-# cohort (to confirm, user).
+# cohort (user, 2026-12-13).
 TREES = ("airways", "arteries", "veins")
 MODEL_PRESETS = {
     "fast": dict(rules="rules.json", mesh_size_mm=None, representation=None, tree_material=None,
@@ -255,9 +255,11 @@ def check_rule_model(rule, model):
 
 def structure_overrides(structures=None, model=None, materials=None):
     """Config overrides of the structures {name: surface file} and of the prediction model (MODEL_PRESETS).
-    fast (default): all passive (tracked only). fraction / conforming: the three trees must be given (the rule
-    was fitted with them), each with the preset's material unless materials[name] says otherwise; the tumour
-    stays passive unless materials gives it one; the representation and the mesh size of the preset."""
+    fast (default): all passive (tracked only). fraction / conforming: the three trees (here or in the config's
+    inputs; run checks that all three are there: the rule was fitted with them) get the preset's material unless
+    materials[name] says otherwise; the tumour stays passive unless materials gives it one; the representation
+    and the mesh size of the preset (written into the config by a caller that builds it, e.g. the Slicer
+    extension, so that every process that loads it sees the model)."""
     from .config import STRUCTURES
     model = model_name(model)
     preset = MODEL_PRESETS[model]
@@ -267,14 +269,8 @@ def structure_overrides(structures=None, model=None, materials=None):
         raise ValueError("unknown structure(s) %s (%s)" % (", ".join(bad), ", ".join(STRUCTURES)))
     if model == "fast" and materials:
         raise ValueError("materials of the structures need a model with them (fraction or conforming), not fast")
-    if preset["representation"]:
-        missing = [t for t in TREES if t not in structures]
-        if missing:
-            raise ValueError("model %s was calibrated with airways, arteries and veins: give %s (or use the model "
-                             "fast)" % (model, ", ".join(missing)))
-    out = []
-    for name, f in structures.items():
-        out.append("inputs.%s=%s" % (name, Path(f).resolve()))
+    out = ["inputs.%s=%s" % (name, Path(f).resolve()) for name, f in structures.items()]
+    for name in STRUCTURES:                          # the trees from the arguments or from the config's inputs
         m = (materials or {}).get(name, preset["tree_material"] if name in TREES else None)
         if m is not None:
             out.append("physics.materials.%s=%s" % (name, json.dumps(m)))
@@ -335,6 +331,11 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     missing = ct_missing(cfg)
     if missing:
         raise ValueError(missing)                               # before minutes of geometry
+    if model != "fast":
+        trees = [t for t in TREES if t not in cfg.inside]
+        if trees:
+            raise ValueError("model %s was calibrated with airways, arteries and veins: give %s (or use the model "
+                             "fast)" % (model, ", ".join(trees)))
     start(cfg, log_name, overrides)
     if E_fixed:
         log.info("collapse driven by the pressure p0 %.0f Pa: E %.0f Pa (fixed in this mode: the final volume is "
@@ -366,13 +367,10 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
         log.info("collapse %% of the collapsed lung (inputs.collapsed): %.2f %%", collapse)
         coll = collapse_overrides(collapse)
 
-    if params is None and from_fit is None and model != "fast":
-        params = model_rules_path(model)                        # the model's own rule (fast: the config's)
-        if collapse is None and p0 is None:
-            if cfg.physics.volume_ratio is None or E is not None:
-                params = None                                   # the config's q0 / p0 with E fixed, or E given
-            else:
-                collapse = 100.0 * (1.0 - cfg.physics.volume_ratio)
+    if params is None and from_fit is None and model != "fast" and E is None and cfg.physics.E_rule is not None:
+        params = model_rules_path(model)                        # E from the rule: the model's own (fast: the config's)
+        if collapse is None:
+            collapse = 100.0 * (1.0 - cfg.physics.volume_ratio) # the rule needs the volume ratio: set
     if params is not None:
         check_rule_model(calibration.load_rule(params), model)
 

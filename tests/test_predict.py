@@ -158,7 +158,12 @@ def test_model_rules():
         except ValueError as e:
             assert "of the model" in str(e)
     assert fast["a"] == E_RULE_A
-    return "E at 40 %%: %s; other models' rules refused" % ", ".join(out)
+    try:                                                     # the trees' rule needs the three trees
+        predict.run(filled("/tmp/x"), collapse=40.0, model="fraction", structures={"veins": "/x/v.vtk"})
+        raise AssertionError("model fraction without airways and arteries accepted")
+    except ValueError as e:
+        assert "airways, arteries" in str(e), e
+    return "E at 40 %%: %s; other models' rules refused; the trees required" % ", ".join(out)
 
 
 def test_emphysema_and_barrier():

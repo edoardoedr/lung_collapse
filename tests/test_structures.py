@@ -137,10 +137,10 @@ def test_predict_overrides():
         assert "fem_setup.structures.representation=%s" % model in o and "fem_setup.mesh_size_mm=3.5" in o, o
         c = cfg({k: Path(v).name for k, v in trees.items()}, {t: m for t in trees}, representation=model)
         assert c.model == "accurate" and c.representation == model, c.representation
-    o = structure_overrides(trees, "conforming", {"tumour": {"E_ratio": 5.0, "nu": 0.45}})
-    assert not any(x.startswith("physics.materials.tumour") for x in o)       # no tumour input: no material
+    o = structure_overrides({}, "fraction")                                  # the trees from the config's inputs
+    assert sum(x.startswith("physics.materials.") for x in o) == 3 and "fem_setup.mesh_size_mm=3.5" in o, o
     assert model_name("accurate") == "fraction" and model_name(None) == "fast"
-    for args in (({"veins": "/x/v.vtk"}, "fraction"), ({"bones": "/x"},), ({"veins": "/x"}, "exact"),
+    for args in (({"bones": "/x"},), ({"veins": "/x"}, "exact"),
                  (trees, "fast", {"veins": {"E_ratio": 10.0, "nu": 0.3}})):
         try:
             structure_overrides(*args)
