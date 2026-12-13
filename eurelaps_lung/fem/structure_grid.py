@@ -15,6 +15,11 @@ one voxel grid over the lung (fem_setup.structures.voxel_mm):
      its label is the structure's index in config.STRUCTURES + 1 (0 = parenchyma); where structures
      overlap, the order of STRUCTURES decides (the tumour, then airways, arteries, veins)
 
+Representation "fraction" (fem/structures.py): no refinement. On the mesh without the structures each
+tetrahedron takes the fraction phi of its volume inside a structure (tet_fractions: the structures rasterised
+on the grid, phi = the share of fixed sample points of the tetrahedron in their voxels), and its stiffness
+is scaled by 1 + sum_s (E_ratio_s - 1) phi_s (fraction_scale; torch core, TorchFEM tet_scale).
+
 numpy + scipy + VTK only.
 """
 
@@ -148,3 +153,107 @@ class StructureGrid:
     def tet_labels(self, nodes, tets):
         """Structure label of each tetrahedron: the label at its centroid."""
         return self.labels_at(np.asarray(nodes)[np.asarray(tets)].mean(axis=1))
+
+
+# ------------------------------------------------------------------------------------------------
+# representation "fraction": the structures as a volume fraction of the tetrahedra of an unrefined mesh
+# ------------------------------------------------------------------------------------------------
+FRACTION_SAMPLES = 64                 # sample points per tetrahedron (the same barycentric points in each)
+
+
+def sample_points(n=FRACTION_SAMPLES, seed=0):
+    """(n, 4) barycentric coordinates, uniform in a tetrahedron (Dirichlet(1, 1, 1, 1)), fixed by seed."""
+    return np.random.default_rng(seed).dirichlet(np.ones(4), n)
+
+
+def fractions_from_masks(nodes, tets, masks, origin, spacing, samples=FRACTION_SAMPLES):
+    """{name: phi (n_tets,)}: the share of each tetrahedron's sample points in the voxels of masks[name]
+    (bool (z, y, x), voxel centres origin + index * spacing; points outside the grid count as outside).
+    numpy only."""
+    X, T = np.asarray(nodes, float), np.asarray(tets, np.int64)
+    bary = sample_points(samples)
+    origin = np.asarray(origin, float)
+    out = {name: np.zeros(len(T)) for name in masks}
+    step = max(1, 2_000_000 // samples)
+    for i in range(0, len(T), step):
+        pts = np.einsum("sk,ekj->esj", bary, X[T[i:i + step]]).reshape(-1, 3)
+        for name, m in masks.items():
+            idx = np.rint((pts - origin) / spacing).astype(np.int64)
+            ok = np.all((idx >= 0) & (idx < np.array(m.shape[::-1])), axis=1)
+            hit = np.zeros(len(idx), bool)
+            hit[ok] = m[idx[ok, 2], idx[ok, 1], idx[ok, 0]]
+            out[name][i:i + step] = hit.reshape(-1, samples).mean(axis=1)
+    return out
+
+
+def tet_fractions(nodes, tets, surfaces, voxel_mm=0.75, samples=FRACTION_SAMPLES):
+    """({name: phi (n_tets,)}, {name: volume of the surface on the grid [mL]}) of the closed surfaces
+    {name: (points, triangles)} on the tetrahedra; where structures overlap, the first in STRUCTURES order."""
+    X = np.asarray(nodes, float)
+    lo, hi = X.min(0) - 2 * voxel_mm, X.max(0) + 2 * voxel_mm
+    n = np.ceil((hi - lo) / voxel_mm).astype(int) + 1
+    shape = (int(n[2]), int(n[1]), int(n[0]))
+    taken = np.zeros(shape, bool)
+    masks, volume = {}, {}
+    for name in sorted(surfaces, key=lambda k: STRUCTURES.index(k) if k in STRUCTURES else len(STRUCTURES)):
+        m = rasterize(*surfaces[name], lo, voxel_mm, shape) & ~taken
+        taken |= m
+        masks[name] = m
+        volume[name] = float(m.sum()) * voxel_mm ** 3 / 1000.0
+    return fractions_from_masks(X, tets, masks, lo, voxel_mm, samples), volume
+
+
+def scale_of(phi, ratios):
+    """Stiffness factor per tetrahedron: 1 + sum_s (E_ratio_s - 1) phi_s."""
+    scale = None
+    for name, f in phi.items():
+        term = (float(ratios[name]) - 1.0) * f
+        scale = 1.0 + term if scale is None else scale + term
+    return scale
+
+
+_fraction_cache = {}
+
+
+def fraction_scale(problem, option):
+    """(scale (n_tets,), info {structure: {E_ratio, tets, volume_in_mesh_mL, volume_surface_mL,
+    phi_mean_touched}}) of the core option structure_fraction = {"voxel_mm": v, "structures": {name:
+    {"file": closed surface, "E_ratio": r}}} on the problem's mesh; the surfaces read and rasterised once
+    per (mesh, files, settings)."""
+    import hashlib
+    import os
+    from ..data_io import read_surface
+    from .geometry import faces_of
+    v = float(option.get("voxel_mm", 0.75))
+    st = option["structures"]
+    mesh = hashlib.sha1(np.ascontiguousarray(problem.nodes).tobytes() + np.ascontiguousarray(problem.tets).tobytes())
+    files = tuple(sorted((n, str(t["file"]), os.path.getmtime(t["file"]) if os.path.exists(t["file"]) else None)
+                         for n, t in st.items()))
+    key = (mesh.hexdigest(), files, v)
+    if _fraction_cache.get("key") != key:
+        t0 = time.time()
+        surfaces = {}
+        for name, t in st.items():
+            s = read_surface(t["file"], space="LPS")
+            surfaces[name] = (np.asarray(s.points, float), faces_of(s))
+        phi, vol = tet_fractions(problem.nodes, problem.tets, surfaces, v)
+        _fraction_cache.clear()
+        _fraction_cache.update(key=key, phi=phi, volume=vol, seconds=time.time() - t0)
+    phi, vol = _fraction_cache["phi"], _fraction_cache["volume"]
+    X, T = np.asarray(problem.nodes, float), np.asarray(problem.tets, np.int64)
+    V = np.abs(np.linalg.det(np.stack([X[T[:, k]] - X[T[:, 0]] for k in (1, 2, 3)], axis=2))) / 6.0
+    ratios = {n: float(t["E_ratio"]) for n, t in st.items()}
+    info = {}
+    for name, f in phi.items():
+        touched = f > 0
+        info[name] = dict(E_ratio=ratios[name], tets=int(touched.sum()),
+                          volume_in_mesh_mL=round(float((f * V).sum()) / 1000.0, 2),
+                          volume_surface_mL=round(vol[name], 2),
+                          phi_mean_touched=round(float(f[touched].mean()) if touched.any() else 0.0, 3))
+    return scale_of(phi, ratios), info
+
+
+def describe_fraction(info):
+    return ", ".join("%s x%g: %d tets, %.1f mL in the mesh (surface %.1f mL), mean phi %.2f where touched"
+                     % (n, d["E_ratio"], d["tets"], d["volume_in_mesh_mL"], d["volume_surface_mL"],
+                        d["phi_mean_touched"]) for n, d in info.items())

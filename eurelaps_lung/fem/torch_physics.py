@@ -109,17 +109,23 @@ class CollapseResidual:
 
     problem: fem.problem.CollapseProblem. The physics as the core's options (`from_config` takes
     them from a PipelineConfig like fit.make_solver): material, material_params, wall_stiffness,
-    wall_eps, wall_update, barrier {phi, stiffness, onset} or None, pressure_sign. sign: the
+    wall_eps, wall_update, barrier {phi, stiffness, onset} or None, pressure_sign, structure_fraction
+    (the structures as a volume fraction, torch_solver). sign: the
     sign_check result of the run (+1 for the torch core; state.npz "pressure_sign")."""
 
     def __init__(self, problem, options=None, sign=1.0, device="cpu", dtype="float64", barrier_floor=None):
         o = dict(material="neo_hookean", material_params={}, wall_stiffness=20.0, wall_eps=0.5,
-                 wall_update="potential", barrier=None, pressure_sign=1.0)
+                 wall_update="potential", barrier=None, pressure_sign=1.0, structure_fraction=None)
         o.update({k: v for k, v in (options or {}).items() if k in o})
         self.options = o
         self.dtype = DTYPES[dtype] if isinstance(dtype, str) else dtype
         X, T, _, faces, area0 = mesh_arrays(problem, "torch_physics")
-        self.fem = fe = TorchFEM(X, T, faces, o["material"], o["material_params"], device, self.dtype)
+        scale = None                       # representation "fraction": the structures' stiffness per tet
+        if o["structure_fraction"]:
+            from .structure_grid import fraction_scale
+            scale = fraction_scale(problem, o["structure_fraction"])[0]
+        self.fem = fe = TorchFEM(X, T, faces, o["material"], o["material_params"], device, self.dtype,
+                                 tet_scale=scale)
         self.device = fe.device
         self.n = len(X)
         self.sign = float(o["pressure_sign"]) * float(sign)

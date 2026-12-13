@@ -44,12 +44,6 @@ options: the GetFEMSolver ones (order must be 1), plus
                  barrier_active, on the active tets only, its blocks added into the core's tangent);
                  the torch core with its tangent on the GPU adds the same terms itself (core_barrier).
                  A Newton trial with J <= phi in a tet is rejected as an inverted one
-  embedded       None, or {"segment_mm": s, "trees": {name: {"E_ratio": r, "file": centreline} or
-                 {"E_ratio", "points", "lines", "radius"}}}: trees as axial 1D elements on their
-                 centrelines, tied to the tets by barycentric coordinates (embedded.py: energy, force,
-                 exact tangent). Added here after the core's assembly like the barrier (every core and
-                 material; on the GPU tangent through DeviceTangent.add); their tangent entries are
-                 part of the sparsity
 
 Body force (set_body): a constant force per unit reference volume, direction d, magnitude `body`
 passed to solve() (relative to E, per mm): R -= body * d * V_t / 4 on the nodes of every tet. It
@@ -97,8 +91,7 @@ class _QuietNvmath(logging.Filter):
 
 logging.getLogger().addFilter(_QuietNvmath())
 
-DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None, "newton_reuse": 0.0, "newton_reuse_max": 4,
-            "embedded": None}
+DEFAULTS = {**GETFEM_DEFAULTS, "linear_solver": None, "barrier": None, "newton_reuse": 0.0, "newton_reuse_max": 4}
 
 
 def barrier_terms(F, G, V, phi, kappa, onset, compute_K):
@@ -331,12 +324,6 @@ class NodalSolver(ForwardSolver):
         if np.abs(X[self.surf_node] - self.surf_pts).max() > 1e-9:
             raise RuntimeError("surface points are not volume mesh nodes")
         self.surf_rows = (3 * self.surf_node[:, None] + np.arange(3)).ravel()
-        # trees as axial elements on their centrelines (embedded.py): their entries join the sparsity
-        self.embedded = None
-        if o["embedded"]:
-            from ..embedded import segments
-            self.embedded = segments(problem, o["embedded"])
-            log.info("%s: embedded trees: %s", self.name, self.embedded.describe())
         self._build_sparsity()
 
         # body force: nodal vector of a unit force per reference volume along the direction of set_body
@@ -391,7 +378,7 @@ class NodalSolver(ForwardSolver):
         # assembly_s = core_s (the core's own assembly: torch / Warp compute + copy to the host) + csr_s
         # (sparse tangent from the element blocks, numpy) + wall_field_s (smooth-field wall: grid test,
         # tricubic field, its tangent) + barrier_s (without its csr) + the rest (body force, copies)
-        self.times = dict(assembly_s=0.0, core_s=0.0, csr_s=0.0, wall_field_s=0.0, barrier_s=0.0, embedded_s=0.0, linear_s=0.0,
+        self.times = dict(assembly_s=0.0, core_s=0.0, csr_s=0.0, wall_field_s=0.0, barrier_s=0.0, linear_s=0.0,
                           assemblies=0, linear_solves=0)
 
     def _log_setup(self, device, extra=""):
@@ -414,25 +401,14 @@ class NodalSolver(ForwardSolver):
         r3, c3 = np.meshgrid(np.arange(3), np.arange(3), indexing="ij")
         rf = np.broadcast_to(3 * Fc[:, r3.ravel()][:, :, None, None] + ii[None, None], (len(Fc), 9, 3, 3)).ravel()
         cf = np.broadcast_to(3 * Fc[:, c3.ravel()][:, :, None, None] + jj[None, None], (len(Fc), 9, 3, 3)).ravel()
-        re, ce = np.r_[re, rf], np.r_[ce, cf]
-        n_elem = len(re)
-        if self.embedded is not None:                            # the embedded segments' blocks after them
-            r_e, c_e = self.embedded.entries()
-            re, ce = np.r_[re, r_e], np.r_[ce, c_e]
-        fr, fc = self.dof2free[re], self.dof2free[ce]
+        fr, fc = self.dof2free[np.r_[re, rf]], self.dof2free[np.r_[ce, cf]]
         keep = (fr >= 0) & (fc >= 0)
         uniq, inv = np.unique(fr[keep] * self.nfree + fc[keep], return_inverse=True)
         self.nnz = len(uniq)
         # pos[k] = place in the CSR values of the k-th element-block entry (Kb then Fb, flattened),
-        # nnz for the entries of fixed dofs (summed into a slot that is dropped); the embedded segments'
-        # entries in emb_pos (same rule) and, for DeviceTangent.add, emb_keep / emb_pos_kept
-        pos = np.full(len(keep), self.nnz, np.int64)
-        pos[keep] = inv.ravel()
-        self.pos = pos[:n_elem]
-        if self.embedded is not None:
-            self.emb_pos = pos[n_elem:]
-            self.emb_keep = keep[n_elem:]
-            self.emb_pos_kept = self.emb_pos[self.emb_keep]
+        # nnz for the entries of fixed dofs (summed into a slot that is dropped)
+        self.pos = np.full(len(keep), self.nnz, np.int64)
+        self.pos[keep] = inv.ravel()
         self.n_tet_vals = 144 * len(T)
         self.indices = (uniq % self.nfree).astype(np.int64)
         self.indptr = np.r_[0, np.cumsum(np.bincount(uniq // self.nfree, minlength=self.nfree))].astype(np.int64)
@@ -655,19 +631,6 @@ class NodalSolver(ForwardSolver):
                     else:
                         A.add(self.field_pos, H[self.field_free])
                 tm["wall_field_s"] += time.time() - t1
-            if self.embedded is not None and R is not None:
-                t1 = time.time()
-                f, H, _ = self.embedded.terms(self.X + U.reshape(-1, 3), A is not None)
-                if f is None:
-                    tm["embedded_s"] += time.time() - t1
-                    return None, None                            # a segment collapsed to a point: rejected
-                R = R + f.ravel()
-                if A is not None:
-                    if sp.issparse(A):
-                        A.data += np.bincount(self.emb_pos, weights=H.ravel(), minlength=self.nnz + 1)[:self.nnz]
-                    else:
-                        A.add(self.emb_pos_kept, H.ravel()[self.emb_keep])
-                tm["embedded_s"] += time.time() - t1
             return R, A
         finally:
             self.times["assembly_s"] += time.time() - t0
@@ -702,14 +665,6 @@ class NodalSolver(ForwardSolver):
             out.update(phi=phi, onset=onset, tets_active=int(act.sum()),
                        volume_fraction_active=float(self.vol0[act].sum() / self.vol0.sum()))
         return out
-
-    def embedded_report(self, U=None):
-        """Per embedded tree at U (default: the last converged state): segments, length, E ratio and the
-        stretch of its segments (min, length-weighted median, max); None without embedded trees."""
-        U = self.U if U is None else np.asarray(U, float)
-        if self.embedded is None or U is None:
-            return None
-        return self.embedded.report(self.X + U.reshape(-1, 3))
 
     def _field_wall(self, U, compute_K):
         """Wall as a smooth field: force (N, 3) and tangent blocks (N, 3, 3) of the surface nodes."""

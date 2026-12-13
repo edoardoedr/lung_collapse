@@ -51,10 +51,10 @@ def released_direction(e_reference, e_collapse, turn):
 #                "conforming" = the mesh refined around the structure (fem/structure_grid.py), its tetrahedra
 #                tagged (problem.npz tet_label = the index in STRUCTURES + 1; 0 = parenchyma; where structures
 #                overlap, the first one) and given that material (torch core); still tracked
-#                "embedded" = the trees only (not COMPACT): the fast mesh unchanged, each tree an axial 1D element
-#                on its centreline (inputs.centrelines.<tree>, polylines with the radius) tied to the tets
-#                (fem/embedded.py: E_ratio is used, the axial stiffness (E_ratio - 1) pi r^2 on top of the
-#                parenchyma); the surface inputs.<tree> is still tracked
+#                "fraction" = no refinement: the mesh without the structures (fem/setup/), each tetrahedron's
+#                stiffness times 1 + sum (E_ratio - 1) phi, phi = the share of its volume inside the structure
+#                (fem/structure_grid.py: tet_fractions, fraction_scale); the parenchyma's material and nu
+#                everywhere (a structure's name, params and nu must be the parenchyma's); still tracked
 # The material (physics), the representation (mesh) and the solver numerics (solver, fem/solvers/device.py) are
 # independent keys: a structure with a material of its own changes nothing else by itself. cfg.model is only
 # the label of the result: "fast" (the lung alone, as validated) or "accurate" (some structure with a material
@@ -63,7 +63,7 @@ PARENCHYMA = "parenchyma"
 STRUCTURES = ("tumour", "airways", "arteries", "veins")
 COMPACT = ("tumour",)                             # tracked with centroid, depth, path (the trees: surfaces only)
 MODELS = ("fast", "accurate")
-REPRESENTATIONS = ("conforming", "embedded")
+REPRESENTATIONS = ("conforming", "fraction")
 
 
 # ------------------------------------------------------------------------------------------------
@@ -153,7 +153,7 @@ class FemSetupConfig:
     # structures with a material of their own (fem_setup.structures, fem/structure_grid.py): mesh refined
     # around them, element size at a medial point of local radius r = clip(size_factor x r, min_mm, max_mm);
     # r from the distance transform of the voxelised structure
-    structures_voxel_mm: float = 0.75       # grid of the structures (radius, which tetrahedra are in one)
+    structures_voxel_mm: float = 0.75       # grid of the structures (radius, which tetrahedra are in one; fraction: phi)
     structures_size_factor: float = 1.5
     structures_min_mm: float = 2.0
     structures_max_mm: float = 8.0
@@ -163,7 +163,6 @@ class FemSetupConfig:
     structures_grading: float = 0.3         # Netgen grading away from the structures (its default)
     structures_representation: str | None = None  # how the structures with a material of their own are in the
                                             # mesh: REPRESENTATIONS (required when there are any)
-    structures_segment_mm: float = 2.0      # embedded: the centrelines resampled into segments of about this
     structures: dict | None = None     # set: {structure: path} of those with a material of their own
     reference: Path | None = None      # set: geometry outputs, hilum output
     target: Path | None = None
@@ -560,7 +559,6 @@ class PipelineConfig:
     contralateral: list = field(default_factory=list)   # inputs.contralateral: surfaces of the other lung
     inside: dict = field(default_factory=dict)  # inputs.<structure>: {structure: closed surface inside the
                                        # parenchyma} (STRUCTURES), material physics.materials.<structure>
-    centrelines: dict = field(default_factory=dict)  # inputs.centrelines: {tree: centreline (polylines + radius)}
     raw: dict | None = None            # the config as read, overrides applied (logged by runner.start)
 
     @property
@@ -610,14 +608,14 @@ class PipelineConfig:
             if keys is not None and "structure_materials" not in keys:
                 raise ValueError("structures with a material of their own (a material per tetrahedron) need the "
                                  "torch core, not '%s'" % (core or self.solver.core))
-            from .fem.structures import solver_embedded, solver_materials
+            from .fem.structures import solver_fraction, solver_materials
             # the numerics stay the config's and the platform's (fem/solvers/device.py): the modified Newton
             # (solver.options.newton_reuse) is not switched on by the structures (on the server GPU it made
             # patient_2's first solve fail, 2026-12-11; NEXT.md)
-            if self.representation == "embedded":
-                if keys is not None and "embedded" not in keys:
-                    raise ValueError("embedded trees need a nodal core (torch, warp), not '%s'" % (core or self.solver.core))
-                o["embedded"] = solver_embedded(self)
+            if self.representation == "fraction":
+                if keys is not None and "structure_fraction" not in keys:
+                    raise ValueError("structures as volume fraction need the torch core, not '%s'" % (core or self.solver.core))
+                o["structure_fraction"] = solver_fraction(self)
             else:
                 o["structure_materials"] = solver_materials(self)
         return o
@@ -716,7 +714,7 @@ def load_config(source, overrides=None, base_dir=None):
     if "trees" in (raw["inputs"] or {}):
         raise ValueError("inputs.trees: the trees are structures like the tumour (0.5.0): inputs.airways, "
                          "inputs.arteries, inputs.veins")
-    inp = _clean(raw["inputs"], "inputs", ("inflated", "collapsed", "structures", "ct", "contralateral", "centrelines")
+    inp = _clean(raw["inputs"], "inputs", ("inflated", "collapsed", "structures", "ct", "contralateral")
                  + STRUCTURES)
     if "inflated" not in inp:
         raise ValueError("inputs.inflated (the inflated lung surface) is required")
@@ -725,8 +723,6 @@ def load_config(source, overrides=None, base_dir=None):
     structures = {k: data_dir / v for k, v in (inp.get("structures") or {}).items()}
     ct = data_dir / inp["ct"] if inp.get("ct") else None
     inside = {k: data_dir / inp[k] for k in STRUCTURES if inp.get(k)}
-    centrelines = {k: data_dir / v for k, v in _clean(inp.get("centrelines") or {}, "inputs.centrelines",
-                                                       tuple(s for s in STRUCTURES if s not in COMPACT)).items()}
     contra = inp.get("contralateral") or []
     contralateral = [data_dir / f for f in ([contra] if isinstance(contra, str) else contra)]
 
@@ -754,7 +750,7 @@ def load_config(source, overrides=None, base_dir=None):
                          "maxh (10), mesh_optsteps3d, mesh_timeout_s" % ", ".join(gone))
     fs = dict(_clean(raw.get("fem_setup", {}), "fem_setup", ("clamp", "wall", "mesh_size_mm", "mesh_optsteps3d",
                                                                 "mesh_timeout_s", "regions", "structures")))
-    st = _clean(fs.pop("structures", {}), "fem_setup.structures", ("representation", "segment_mm", "voxel_mm", "size_factor",
+    st = _clean(fs.pop("structures", {}), "fem_setup.structures", ("representation", "voxel_mm", "size_factor",
                                                                    "min_mm", "max_mm", "min_radius_mm",
                                                                    "compact_elements", "grading"))
     fs.update({"structures_" + k: v for k, v in st.items()})
@@ -782,21 +778,16 @@ def load_config(source, overrides=None, base_dir=None):
         if rep not in REPRESENTATIONS:
             raise ValueError("%s with a material of their own: fem_setup.structures.representation must say how they "
                              "are in the mesh: %s (got %r)" % (", ".join(own), " | ".join(REPRESENTATIONS), rep))
-        if rep == "embedded":
-            compact = [k for k in own if k in COMPACT]
-            if compact:
-                raise ValueError("%s: a compact structure cannot be embedded (no centreline): give it "
-                                 "\"parenchyma\" or use the conforming representation" % ", ".join(compact))
-            missing = [k for k in own if k not in centrelines]
-            if missing:
-                raise ValueError("%s embedded: inputs.centrelines.<tree> (polylines with the radius) is required"
-                                 % ", ".join(missing))
-            absolute = [k for k in own if "E_ratio" not in physics.materials[k]]
-            if absolute:
-                raise ValueError("%s embedded: give E_ratio (an axial element is stiffness relative to the "
-                                 "parenchyma), not E_Pa" % ", ".join(absolute))
-            if not fem_setup.structures_segment_mm > 0:
-                raise ValueError("fem_setup.structures.segment_mm must be > 0")
+        if rep == "fraction":                               # a share of the tet's stiffness: the parenchyma's law
+            other = [k for k in own if physics.materials[k]["name"] != physics.material
+                     or physics.materials[k]["params"] != physics.material_params
+                     or physics.nu.fit or abs(physics.materials[k]["nu"] - physics.nu.value) > 1e-12]
+            if other:
+                raise ValueError("%s as volume fraction: only the stiffness is scaled, so name, params and nu must be "
+                                 "the parenchyma's (%s, nu %s, not fitted); use the conforming representation for "
+                                 "another material" % (", ".join(other), physics.material, physics.nu.value))
+            if fem_setup.structures_voxel_mm <= 0:
+                raise ValueError("fem_setup.structures.voxel_mm must be > 0")
         if not 0 < fem_setup.structures_min_mm <= fem_setup.structures_max_mm or fem_setup.structures_voxel_mm <= 0 \
                 or fem_setup.structures_compact_elements <= 0:
             raise ValueError("fem_setup.structures: 0 < min_mm <= max_mm, voxel_mm > 0, compact_elements > 0")
@@ -805,7 +796,7 @@ def load_config(source, overrides=None, base_dir=None):
             raise NotImplementedError("E fitted with structures of absolute E (%s): their stiffness relative to the "
                                       "parenchyma changes with E (not implemented yet); fix E, or give them "
                                       "E_ratio (times the parenchyma's E) instead of E_Pa" % ", ".join(absolute))
-        if rep == "conforming":                             # embedded: the fast mesh and setup, unchanged
+        if rep == "conforming":                             # fraction: the fast mesh and setup, unchanged
             fem_setup.structures = own
             fem_setup.workdir = output_dir / "fem" / setup_name(rep, own)
     if physics.regions and fem_setup.regions is None:
@@ -829,5 +820,5 @@ def load_config(source, overrides=None, base_dir=None):
                           hilum=hilum, fem_setup=fem_setup, physics=physics, solver=solver,
                           collapse=_section(CollapseConfig, raw.get("collapse", {}), "collapse"),
                           fit=_section(FitConfig, raw.get("fit", {}), "fit"), ct=ct, contralateral=contralateral,
-                          inside=inside, centrelines=centrelines,
+                          inside=inside,
                           raw=dict(raw, data_dir=str(data_dir), output_dir=str(output_dir)))

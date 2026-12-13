@@ -859,7 +859,79 @@ Per patient (median over generations 1–8, one vote each), cohort median: airwa
   - The model's radius ratio is J^(1/3) if the tree's tetrahedra shrink isotropically, √J if they do not shorten (as measured): at ratio 1 0.93–0.98 or 0.89–0.97, at 3× 0.97–0.99 or 0.95–0.99. The measured 0.94–1.00 (arteries 0.94, airways 0.95, veins 1.00) is already reproduced at ratio 1–3. The earlier reading (measured area against the model's J: "between 3× and 10×") compared an area with a volume and is withdrawn.
   - **So the CT calibre does not show that the trees are stiffer than the parenchyma:** their place near the hilum explains it. It does not constrain the ratio beyond excluding nothing between 1 and 10×; the only evidence for stiffer trees is the ASSD of the fits (falling with the ratio up to 30×).
   - What stays: the cross-section is kept (within ~5 %), so the tree surfaces can be rebuilt around the moved centreline.
-  - **Decision (user, 2026-12-12):** the trees are treated as non-collapsing tubes (cross-section and length kept) whose effect is their stiffness, calibrated by the fits at 100× (ASSD optimum, NEXT.md), with the parenchyma E bounded at 50 Pa; they are represented by their centrelines as axial 1D elements on the fast mesh (`representation: "embedded"`, METHODOLOGY.md 3.4.2), validated against the conforming model (NEXT.md, experiments X1–X3).
+  - **Decision (user, 2026-12-12):** the trees are treated as non-collapsing tubes (cross-section and length kept) whose effect is their stiffness, calibrated by the fits at 100× (ASSD optimum, NEXT.md), with the parenchyma E bounded at 50 Pa; they are represented by their centrelines as axial 1D elements on the fast mesh (`representation: "embedded"`, METHODOLOGY.md 3.4.2), validated against the conforming model (NEXT.md, experiments X1–X3). (Superseded 2026-12-13: the axial elements did not carry the trees' stiffness, 7o; the trees are now a volume fraction of the tetrahedra.)
+
+### 7o. X0: conforming trees at 100× on the cohort (server, 2026-12-12/13, `FEM_v4_vessels_{HD,CZ}`, `fitE_r100`, `analysis/runs_r100.csv` on the server)
+
+The three trees (airways, arteries, veins of `trees_inflated_fitE_v4`) as tetrahedra of their own at `E_ratio` 100, ν 0.45, mesh `fem/setup_conforming_airways-arteries-veins`; E and q0 fitted from `fitE_v4`'s E and `fitq0_vessels`' q0, E bounds 50–16000 Pa, `level_min_improve` 0.001 (`fitE_v4` had 0.005). Eleven fits ran on the pre-merge code of Domenico's branch, five (karl24, patient_1/2/3/10) on main after the merge (5d7dff5, with `fem_setup.structures.representation: "conforming"`): the same physics (bit-identical for the conforming trees).
+
+| | karl01 | karl02 | karl04 | karl06 | karl08 | karl10 | karl17 | karl18 | karl19 | karl20 | karl23 | karl24 | patient_1 | patient_10 | patient_2 | patient_3 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| E v4 [Pa] | 1409 | 1019 | 604 | 1825 | 2365 | 16000 | 708 | 16000 | 543 | 570 | 160 | 3513 | 714 | 576 | 286 | 1429 |
+| E r100 [Pa] | 673 | 540 | 386 | 1520 | 2290 | 10800 | 423 | 16000 | 103 | 106 | 55 | 1830 | 410 | 291 | 133 | 692 |
+| E change | −52 % | −47 % | −36 % | −17 % | −3 % | −32 % | −40 % | 0 | −81 % | −81 % | −66 % | −48 % | −43 % | −49 % | −53 % | −52 % |
+| ASSD v4 [mm] | 5.51 | 5.18 | 8.33 | 4.82 | 6.33 | 10.19 | 6.17 | 5.93 | 8.79 | 8.08 | 6.50 | 5.50 | 11.26 | 5.92 | 10.07 | 7.50 |
+| ASSD r100 [mm] | 5.15 | 4.95 | 7.46 | 4.59 | 6.09 | 10.70 | 5.60 | 7.04 | 6.84 | 7.13 | 6.99 | 4.98 | 8.72 | 5.41 | 9.84 | 6.94 |
+| change [mm] | −0.36 | −0.23 | −0.87 | −0.23 | −0.24 | +0.51 | −0.57 | +1.11 | −1.95 | −0.95 | +0.49 | −0.52 | −2.54 | −0.51 | −0.23 | −0.56 |
+
+- **The trees improve the fit in 13 of 16 patients**, most on the large collapses (patient_1 −2.54, karl19 −1.95, karl20 −0.95 mm). On the 13 patients of the v4 rule (without karl10, karl18, karl23): ASSD median / mean 6.33 / 7.19 → 6.09 / 6.44 mm (per patient median −0.52 mm). Over all 16 the median rises (6.42 → 6.89 mm) only because the three worse patients move to the middle of the ranking; the mean falls 7.25 → 6.78 mm.
+- **The three worse ones are the v4 bound patients:** karl18 stays at 16 kPa (+1.11 mm), karl10 leaves the bound (10.8 kPa, +0.51 mm), karl23 goes to 55 Pa, at the new lower bound (+0.49 mm, 3 failed solves). Their misfit is not the stiffness of the lung (results 7m): stiff trees add to it.
+- **E falls by 40–55 % in most patients** (the trees carry part of the load): median −48 %; karl19 and karl20 −81 % (to ~100 Pa), karl08 and karl06 little (−3, −17 %). The rule will lie lower than `E_v4`'s; how much its scatter changes is in the leave-one-out (pending).
+- Cost: 1–4 min for most, karl19 52 min (26 evaluations, 1 failed solve), karl23 38 min, karl20 14 min; 5 failed solves of 235.
+
+**Rule and leave-one-out** (`configs_r100`, `main_calibrate.py --skip-fit --E-bounds 50 16000 --loo-run loo_r100`, `calibration/E_fitE_r100.json`):
+
+| | v4 `E_v4` (no trees) | conforming 100× `E_fitE_r100` |
+|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5451, −0.012721 | 3.4304, −0.014628 |
+| patients in the rule | 13 (karl10, karl18, karl23 at a bound) | 14 (karl18 at 16 kPa, karl23 at 55 Pa left out; **karl10 in**, 10.8 kPa) |
+| residual sd / slope error rms (log₁₀) | 0.182 / 0.197 | **0.505 / 0.525** |
+| q0 rule | −0.9687, 0.010975 (r 0.945) | −0.7257, 0.009317 (r 0.907) |
+| leave-one-out failures | 0 | 2: karl10 (E_pred 289 Pa against its fitted 10.8 kPa), patient_2 (E_pred 159 Pa) |
+
+Leave-one-out ASSD [mm] on the 12 patients in the bounds that both campaigns predicted (no karl10, karl18, karl23, patient_2):
+
+| | karl01 | karl02 | karl04 | karl06 | karl08 | karl17 | karl19 | karl20 | karl24 | patient_1 | patient_10 | patient_3 | median / mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `loo_v4` | 5.39 | 6.00 | 8.60 | 4.86 | 6.44 | 6.63 | 9.10 | 7.99 | 6.02 | 11.23 | 6.21 | 7.51 | 6.54 / 7.17 |
+| `loo_r100` | 5.23 | 5.20 | 7.70 | 4.48 | 6.24 | 6.17 | 8.86 | 9.63 | 5.15 | 8.96 | 5.88 | 6.88 | 6.21 / 6.70 |
+
+- **The prediction with the trees is better in 11 of 12 patients** (median −0.42 mm, patient_1 −2.27, karl04 −0.90, karl24 −0.87, karl02 −0.80); LOO − fit median +0.24, mean +0.54 mm (v4: +0.11 / +0.20). karl18 also improves (8.32 → 7.51), karl23 does not (13.1).
+- **The rule is three times more scattered** (sd 0.505 against 0.182), and the leave-one-out gains in spite of it. Two causes: karl10 is now inside the bounds (10.8 kPa at 56 %, the outlier that v4 kept out at 16 kPa) and pulls the line; karl19 and karl20 fall to ~100 Pa, far below the line (E_pred 361, 438 Pa: karl20 is the one patient worse, +1.64 mm). The rule without karl10 is to be computed (pending).
+- patient_2 (E_pred 159 Pa) failed; it predicted in v4 (10.07 mm at E ~250 Pa). karl10 failed at E_pred 289 Pa, 37× softer than its fit.
+
+**X1, first run: embedded against conforming at the same parameters** (karl01, 2026-12-13, `configs_emb100`, `main_predict.py --from-fit fitE_r100 --run emb100_vs_conf`: E 673 Pa, q0 0.371, the fast 3.5 mm mesh of `FEM_v4` copied into `FEM_v4_vessels_HD/karl01/fem/setup`):
+
+| karl01 | conforming `fitE_r100` | embedded `emb100_vs_conf` |
+|---|---|---|
+| collapse (target 25.5 %) | 29.8 % | 38.4 % |
+| ASSD | 5.15 mm | 6.70 mm |
+| cost | ~1 min per solve | 54 s for the whole run (GPU) |
+
+- Centrelines: airways 564 segments / 1064 mm, arteries 1671 / 3113 mm, veins 944 / 1775 mm (2 mm segments); 29 / 66 / 85 mm dropped outside the lung; radius median 2.46 / 1.76 / 2.02 mm.
+- Stretch of the segments (length-weighted median, min–max): airways 0.986 (0.73–1.05), arteries 0.974 (0.77–1.12), veins 0.981 (0.62–1.08): the trees work in axial compression and shorten by 1.5–2.5 % (CT: length kept, 0.95–1.01, 7n).
+- **At the same ratio the axial elements stiffen the lung much less than the conforming tubes.** A tree has no loops: with axial springs only it is a pin-jointed network whose branches rotate freely at the joints, and the parenchyma moves around them; the conforming tubes at 100× also resist bending and shear, so each tree acts as a stiff frame. Whether the embedded model calibrated on its own (higher ratio) reaches the conforming fit, or bending is needed, is X2.
+
+**X2: embedded ratio sensitivity, fits of E and q0** (2026-12-13, karl01, karl04, karl08, karl17, karl20, patient_10, `configs_emb<r>`, runs `fitE_emb<r>`, `main_calibrate.py --no-loo --E-bounds 50 16000`, `analysis/runs_emb_sensitivity.csv` on the server). Fit ASSD [mm] and E [Pa]:
+
+| | karl01 | karl04 | karl08 | karl17 | karl20 | patient_10 | median / mean |
+|---|---|---|---|---|---|---|---|
+| no trees `fitE_v4` | 5.51 | 8.33 | 6.33 | 6.17 | 8.08 | 5.92 | 6.25 / 6.72 |
+| embedded 1× | 5.51 | 8.29 | 6.33 | 6.16 | 8.05 | 5.92 | 6.25 / 6.71 |
+| embedded 10× | 5.49 | 8.22 | 6.29 | 6.14 | 7.85 | 5.82 | 6.22 / 6.64 |
+| embedded 30× | 5.47 | 8.16 | 6.27 | 6.19 | 7.73 | 5.76 | 6.23 / 6.60 |
+| embedded 100× | 5.47 | 8.06 | 6.25 | 6.17 | 7.55 | 5.73 | 6.21 / 6.54 |
+| embedded 300× | 5.50 | 8.02 | 6.23 | 6.19 | 7.32 | 5.71 | 6.21 / 6.50 |
+| embedded 1000× | 5.54 | 7.98 | 6.22 | 6.21 | 7.13 | 5.69 | 6.22 / 6.46 |
+| **conforming 100× `fitE_r100`** | **5.15** | **7.46** | **6.09** | **5.60** | **7.13** | **5.41** | **5.85 / 6.14** |
+| E embedded 1× → 1000× | 1410 → 1410 | 638 → 601 | 2450 → 2530 | 689 → 644 | 534 → 135 | 561 → 554 | |
+| E conforming 100× | 673 | 386 | 2290 | 423 | 106 | 291 | |
+
+- Embedded 1× reproduces `fitE_v4` (same fast mesh, no added stiffness): within 0.04 mm. The code adds nothing when it should not.
+- **The axial elements barely act:** from 1× to 1000× the mean ASSD falls only 6.71 → 6.46 mm and E does not move (karl01 1410 Pa at every ratio), against −0.58 mm and E −50 % of the conforming trees at 100×. Only karl20 (58 %) reaches the conforming fit (7.13 mm at 1000×, E 135 Pa as the conforming 106), and karl04 (51 %) moves half way: the large collapses, where the strain reaches the trees. The small collapses (karl01, karl08, karl17, ~25 %) gain nothing, where the conforming tubes gave 0.2–0.6 mm.
+- 1000× is no longer well posed: 6 failed solves of 112 (patient_10 68 min, 5 failed), the q0 rule loses its correlation (r 0.46).
+- **So the stiffening of the conforming trees is not their axial stiffness.** It comes from what a tube of tetrahedra also has: bending, shear and the stiff cross-section that drags the parenchyma around it as one body. With the real radius (1.8–2.5 mm) the bending of the branches as beams is weak against their axial stiffness (ratio ~(r/ℓ)² over a branch of length ℓ), so beam elements alone are not expected to close the gap. What the conforming model has and the line elements cannot have is the 3D stiff inclusion, and on a P1 mesh its effect also spreads to the tetrahedra that share its nodes: part of it may be a discretisation effect, not anatomy (to check).
+- **Decision (user, 2026-12-13):** the centreline elements are removed (the centrelines brought no advantage over the surfaces once the trees must stay three-dimensional); the trees enter the model with the trees as a **volume fraction** of the tetrahedra of the mesh without them (`representation: "fraction"`, METHODOLOGY.md 3.4.2), validated against the conforming model (NEXT.md F1–F3). First check (Mac, karl04 v3 10 mm mesh, the whole collapsed-CT trees as stand-ins, one solve at q 0.3): ratio 1 gives the displacement without trees to the last digit (mean 15.486 mm), ratio 100 15.49 → 9.53 mm; φ in 14 s, then cached.
 
 
 ## 8. Evidence behind the design choices

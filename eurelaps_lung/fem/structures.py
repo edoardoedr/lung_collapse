@@ -7,8 +7,9 @@ material, physics.materials.<name>:
   {name, E_Pa | E_ratio, nu, params} a material of its own: the mesh refined around the structure and its tetrahedra
                           tagged (fem_setup, structure_grid.py), the torch core gives them that material
                           (model accurate: some given structure has a material of its own)
-                          With fem_setup.structures.representation "embedded" (the trees only): no refinement,
-                          the tree an axial 1D element on its centreline, inputs.centrelines.<tree> (embedded.py)
+                          With fem_setup.structures.representation "fraction": no refinement, each tetrahedron
+                          of the mesh without the structures stiffer by its share of structure volume
+                          (structure_grid.fraction_scale)
 Either way the structure is carried by the FEM displacement and written with each run (tumour.py): a compact
 one (config.COMPACT: the tumour) with its centroid, depth and path, a tree with its surface and displacement.
 
@@ -17,7 +18,7 @@ The steps call only these, so that setup, forward, fit, results and sequence do 
     tag(grid, fs, nodes, tets)                            fem_setup: the label of each tetrahedron, summary entry
     setup_mismatch(cfg)                                   a setup made for other structures (None: it fits)
     solver_materials(cfg)                                 config.solver_options: {label: material, E ratio, nu}
-    solver_embedded(cfg)                                  config.solver_options: the embedded trees (embedded.py)
+    solver_fraction(cfg)                                  config.solver_options: the structures as volume fraction
     check_problem(cfg, problem)                           before solving: the mesh has the structures' tetrahedra
     load(cfg, problem)                                    before solving: read and check (fails early)
     write_state(cfg, problem, state, out)                 a run's result: files, summary entries
@@ -146,19 +147,22 @@ def solver_materials(cfg):
     return out
 
 
-def solver_embedded(cfg):
-    """The cores' option embedded: {"segment_mm", "trees": {tree: {"file": centreline, "E_ratio"}}} of the
-    trees with a material of their own (representation "embedded"; fem/embedded.py)."""
-    return dict(segment_mm=float(cfg.fem_setup.structures_segment_mm),
-                trees={name: dict(file=str(cfg.centrelines[name]), E_ratio=float(m["E_ratio"]))
-                       for name, m in cfg.own_materials.items()})
+def solver_fraction(cfg):
+    """The torch core's option structure_fraction: {"voxel_mm", "structures": {name: {"file", "E_ratio"}}} of
+    the structures with a material of their own (representation "fraction"; structure_grid.fraction_scale):
+    E_ratio as given, or E_Pa over the parenchyma's E (then E is fixed)."""
+    E = cfg.physics.E_Pa
+    return dict(voxel_mm=float(cfg.fem_setup.structures_voxel_mm),
+                structures={name: dict(file=str(cfg.inside[name]),
+                                       E_ratio=float(m["E_ratio"] if "E_ratio" in m else m["E_Pa"] / E.value))
+                            for name, m in cfg.own_materials.items()})
 
 
 def check_problem(cfg, problem):
     """The mesh has tetrahedra for each structure with a material of its own (else fem_setup must be run);
-    embedded trees need none (they are tied to the fast mesh when the core starts)."""
+    as volume fraction they need none (the core rasterises them on the mesh without them)."""
     own = cfg.own_materials
-    if not own or cfg.representation == "embedded":
+    if not own or cfg.representation == "fraction":
         return
     lab = np.asarray(problem.tet_label)
     if len(lab) != len(problem.tets):
@@ -202,9 +206,7 @@ def write_state(cfg, problem, state, out):
         if isinstance(m, dict) and "E_ratio" in m and (state.get("physics") or {}).get("E_Pa") is not None:
             m = dict(m, E_Pa=m["E_ratio"] * state["physics"]["E_Pa"])     # at the run's E
         res[name] = dict(info, source=str(cfg.inside[name]), material=m)
-        if m != PARENCHYMA and cfg.representation == "embedded":
-            res[name]["centreline"] = str(cfg.centrelines[name])
-        elif m != PARENCHYMA and len(lab) == len(problem.tets):
+        if m != PARENCHYMA and cfg.representation == "conforming" and len(lab) == len(problem.tets):
             res[name]["tets"] = int((lab == label_of(name)).sum())
     return res
 

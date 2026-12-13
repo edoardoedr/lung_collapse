@@ -14,6 +14,10 @@ Warp core); options documented there, plus
   structure_materials   {label: {material, material_params, E_ratio, nu}}: the tetrahedra with that
                    problem.tet_label (structures with a material of their own, fem/structures.py) take that material, E_ratio times
                    stiffer than the parenchyma (E = 1) and with a fixed nu; the others are parenchyma
+  structure_fraction    None, or {"voxel_mm": v, "structures": {name: {"file": closed surface, "E_ratio": r}}}:
+                   representation "fraction" on a mesh without the structures: every tetrahedron's stress
+                   and tangent times 1 + sum (r - 1) phi, phi = the share of its volume in the structure
+                   (structure_grid.fraction_scale); the parenchyma's material and nu everywhere
   device_tangent   True (default): on cuda in float64 with cuDSS, the tangent is assembled and solved on
                    the GPU (DeviceTangent: one cuDSS analysis per run) and the barrier computed there;
                    False: the host path (element blocks copied to the host, scipy CSR, the barrier in
@@ -67,9 +71,10 @@ class TorchFEM:
     tensor. residual(U, fq, nu) = f_int + follower pressure forces, (N, 3), differentiable."""
 
     def __init__(self, nodes, tets, faces, material="neo_hookean", material_params=None,
-                 device="cpu", dtype=torch.float64, groups=None):
+                 device="cpu", dtype=torch.float64, groups=None, tet_scale=None):
         """groups: None (every tet parenchyma), or [(tet indices, material, params, E_ratio, nu)] covering
-        every tet once, nu None = the parenchyma's (the solve's nu)."""
+        every tet once, nu None = the parenchyma's (the solve's nu). tet_scale: None, or (E,) factors of
+        every tet's stress and tangent (representation "fraction": 1 + sum (E_ratio - 1) phi)."""
         self.device, self.dtype = torch.device(device), dtype
         self.np_dtype = np.float64 if dtype == torch.float64 else np.float32
         self._warned = set()
@@ -101,6 +106,7 @@ class TorchFEM:
             self.groups.append((t(np.asarray(idx, np.int64)), vmap(grad(W), in_dims=(0, None)), vmap(C, in_dims=(0, None)),
                                 vmap(jacrev(grad(W), argnums=1), in_dims=(0, None)), float(ratio), gnu))
         self.ne = len(T)
+        self.scale = None if tet_scale is None else self.tensor(np.asarray(tet_scale, float))
 
     _WHAT = ("stress P", "tangent dP/dF", "dP/dnu")
 
@@ -115,6 +121,9 @@ class TorchFEM:
             else:
                 v = self._typed((P, C, dN)[which](Fi, nu if gnu is None else self.tensor(gnu)), self._WHAT[which], F)
             v = v * ratio if ratio != 1.0 else v
+            if self.scale is not None:
+                s = self.scale[idx] if len(self.groups) > 1 else self.scale
+                v = v * s.reshape((-1,) + (1,) * (v.dim() - 1))
             if len(self.groups) == 1:
                 return v
             if out is None:
@@ -342,7 +351,7 @@ class DeviceTangent:
 class TorchSolver(NodalSolver):
     name = "torch"
     extra_defaults = {"device": None, "dtype": None, "material": "neo_hookean", "material_params": {},
-                      "structure_materials": {}, "device_tangent": True}
+                      "structure_materials": {}, "structure_fraction": None, "device_tangent": True}
 
     def __init__(self, problem, options):
         super().__init__(problem, options)
@@ -365,7 +374,15 @@ class TorchSolver(NodalSolver):
                                    float(m["E_ratio"]), float(m["nu"])))
             extra = "; structures: " + ", ".join("label %d %d tets x%.1f nu %.2f" % (k, (lab == k).sum(), m["E_ratio"], m["nu"])
                                             for k, m in sorted(mats.items()))
-        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype, groups=groups)
+        scale, self.fraction = None, None
+        if o["structure_fraction"]:                              # representation "fraction" (structure_grid.py)
+            if o["structure_materials"]:
+                raise ValueError("torch solver: structure_materials (conforming) and structure_fraction together")
+            from ..structure_grid import describe_fraction, fraction_scale
+            scale, self.fraction = fraction_scale(problem, o["structure_fraction"])
+            extra = "; structures as volume fraction: " + describe_fraction(self.fraction)
+        self.fem = TorchFEM(self.X, self.tets, self.faces, o["material"], o["material_params"], dev, dtype, groups=groups,
+                            tet_scale=scale)
         self.lin = LinearSolver(o["linear_solver"], self.fem.device.type == "cuda")
         fe = self.fem
         if self.wall is not None:

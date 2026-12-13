@@ -106,8 +106,8 @@ def write_run(cfg, problem, solver, state, kind, extra=None):
             rep["density_mean_kg_m3"] = rho0 / rep["J_volume_mean"] if rho0 else None
             rep["density_max_kg_m3"] = rho0 / rep["J_min"] if rho0 else None
             res["compression"] = rep
-    if getattr(solver, "embedded", None) is not None and state.get("solver_state") is not None:
-        res["embedded"] = solver.embedded_report(state["solver_state"])   # per tree: segments, stretch
+    if getattr(solver, "fraction", None) is not None:
+        res["fraction"] = solver.fraction                  # per structure: tets touched, volume in the mesh
     res.update(extra or {})
     res["model"] = cfg.model
     res["representation"] = cfg.representation
