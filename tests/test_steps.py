@@ -251,6 +251,48 @@ def test_find_q0_stops_failing_from_rest():
     return "stopped after %d failed solves; first guess failed, then %.3f in %d solves" % (n[0], rec["reached"], len(calls))
 
 
+def test_find_q0_continuation_in_E():
+    """Every solve from rest fails at a large gravity slope (patient_2, fraction 100x, slope 3.60, 2026-12-13):
+    the search is continued in E (forward.find_q0_by_continuation) and reaches the target at the given slope;
+    at a slope that fails also at E x 16 it stops with FailedFromRest."""
+    from types import SimpleNamespace
+    fc = SimpleNamespace(volume_tol=0.005, max_search_solves=15)
+
+    def make(slope, rest_max=1.2, warm_jump=1.0):
+        last = [None]                                           # the slope of the last converged state
+        calls = []
+
+        def solve(q, s=None):
+            s = slope if s is None else s
+            calls.append((q, s))
+            ok = s <= rest_max if last[0] is None else s - last[0] <= warm_jump
+            if not ok:
+                return None, None
+            last[0] = s
+            return np.zeros(1), 1.0 - q / 1.75 - 0.05 * s
+        return solve, calls
+
+    solve, calls = make(3.6)
+    try:
+        forward.find_q0(solve, 0.5, 0.3, fc, 3.6)
+        raise AssertionError("no error from rest")
+    except forward.FailedFromRest:
+        pass
+    q, _, rec = forward.find_q0_by_continuation(solve, 0.5, 0.3, fc, 3.6)
+    assert abs(rec["reached"] - 0.5) <= fc.volume_tol and calls[-1][1] == 3.6, (rec, calls[-1])
+    assert abs(q - 1.75 * (0.5 - 0.05 * 3.6)) < 0.02, q
+    c = rec["continuation"]
+    assert c["E_factor"] == 4.0 and c["slope_ramp"][-1][0] == 3.6, c
+    solve, _ = make(30.0)
+    try:
+        forward.find_q0_by_continuation(solve, 0.5, 0.3, fc, 30.0)
+        raise AssertionError("no error at slope 30")
+    except forward.FailedFromRest as e:
+        assert "x 16" in str(e), e
+    return "slope 3.6 from E x %g, ramp %s, q0 %.3f in %d solves" % (
+        c["E_factor"], [round(r[0], 2) for r in c["slope_ramp"]], q, len(calls))
+
+
 def test_fit_recovers_parameters():
     """Synthetic target = a forward run; the fit of q0 and E must find the parameters back.
     E 960 / start 2000 at density 200 = the slopes of E 1200 / 2500 at 250 (the test before 2026-11-17)."""

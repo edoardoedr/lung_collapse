@@ -933,6 +933,65 @@ Leave-one-out ASSD [mm] on the 12 patients in the bounds that both campaigns pre
 - **So the stiffening of the conforming trees is not their axial stiffness.** It comes from what a tube of tetrahedra also has: bending, shear and the stiff cross-section that drags the parenchyma around it as one body. With the real radius (1.8–2.5 mm) the bending of the branches as beams is weak against their axial stiffness (ratio ~(r/ℓ)² over a branch of length ℓ), so beam elements alone are not expected to close the gap. What the conforming model has and the line elements cannot have is the 3D stiff inclusion, and on a P1 mesh its effect also spreads to the tetrahedra that share its nodes: part of it may be a discretisation effect, not anatomy (to check).
 - **Decision (user, 2026-12-13):** the centreline elements are removed (the centrelines brought no advantage over the surfaces once the trees must stay three-dimensional); the trees enter the model with the trees as a **volume fraction** of the tetrahedra of the mesh without them (`representation: "fraction"`, METHODOLOGY.md 3.4.2), validated against the conforming model (NEXT.md F1–F3). First check (Mac, karl04 v3 10 mm mesh, the whole collapsed-CT trees as stand-ins, one solve at q 0.3): ratio 1 gives the displacement without trees to the last digit (mean 15.486 mm), ratio 100 15.49 → 9.53 mm; φ in 14 s, then cached.
 
+**F1, first run: fraction against conforming at the same parameters** (karl01, 2026-12-13, `configs_frac100`, `main_predict.py --from-fit fitE_r100 --run frac100_vs_conf`: E 673 Pa, q0 0.371, the 3.5 mm mesh without the trees, 66.8 k tets):
+
+| karl01, E 673 Pa, q0 0.371 | conforming `fitE_r100` | embedded (removed) | **fraction** |
+|---|---|---|---|
+| collapse (target 25.5 %) | 29.8 % | 38.4 % | **27.9 %** |
+| ASSD | 5.15 mm | 6.70 mm | **4.92 mm** |
+| tree points moved, mean (airways / arteries / veins) | | 14.8 / 18.5 / 16.5 mm | 4.0 / 6.2 / 5.5 mm |
+| run | ~1 min per solve | 54 s | 29 s (φ included) |
+
+- Tree volume in the mesh against the surface's on the grid: airways 20.6 / 21.7 mL, arteries 51.7 / 54.6, veins 32.9 / 37.7 (the rest outside the lung); 2530 / 6418 / 4053 tetrahedra touched, mean φ 0.38–0.40 where touched.
+- **The fraction carries the trees' stiffness:** collapse within 1.9 points of the conforming model, slightly stiffer as the Voigt mean predicts, and a better ASSD at the conforming fit's parameters.
+- **Distance between the two collapsed surfaces** (same 470 surface points in both runs): mean 2.80 mm, p95 4.73, max 7.09 mm, above the 1–2 mm asked at equal parameters. Tree displacement, mean / p95 [mm]: conforming airways 4.95 / 14.9, arteries 7.63 / 17.7, veins 6.83 / 17.2; fraction 4.04 / 12.4, 6.16 / 15.0, 5.52 / 14.3: about 20 % less. Both say the same: at the same ratio the fraction is stiffer than the conforming tubes (the Voigt mean over the crossed tetrahedra). Whether a lower ratio reproduces the conforming 100×, and whether each calibrated on its own fits as well, is F2.
+
+**F2: fraction ratio sensitivity, fits of E and q0** (2026-12-13, the six, `configs_frac<r>`, runs `fitE_frac<r>`, `main_calibrate.py --no-loo --E-bounds 50 16000`, `analysis/runs_frac_sensitivity.csv` on the server). Fit ASSD [mm] / E [Pa]:
+
+| | karl01 | karl04 | karl08 | karl17 | karl20 | patient_10 | ASSD median / mean | rule sd (log₁₀) |
+|---|---|---|---|---|---|---|---|---|
+| fraction 1× | 5.51 / 1410 | 8.29 / 638 | 6.33 / 2450 | 6.17 / 692 | 8.05 / 534 | 5.92 / 561 | 6.25 / 6.71 | 0.219 |
+| fraction 10× | 5.30 / 1220 | 7.90 / 485 | 6.31 / 2400 | 5.97 / 544 | 7.26 / 267 | 5.63 / 448 | 6.14 / 6.40 | 0.259 |
+| fraction 30× | 5.19 / 833 | 7.53 / 458 | 6.31 / 2310 | 5.79 / 474 | 6.88 / 176 | 5.46 / 368 | 6.05 / 6.19 | 0.292 |
+| fraction 100× | 5.00 / 561 | 7.49 / 376 | 6.22 / 1870 | 5.56 / 380 | 6.51 / 81 | 5.31 / 262 | 5.89 / 6.02 | 0.341 |
+| fraction 300× | 4.78 / 371 | 7.82 / 280 | 5.99 / 1330 | 5.39 / 302 | 6.29 / 67 | 5.39 / 195 | 5.69 / 5.94 | 0.324 |
+| conforming 100× `fitE_r100` | 5.15 / 673 | 7.46 / 386 | 6.09 / 2290 | 5.60 / 423 | 7.13 / 106 | 5.41 / 291 | 5.85 / 6.14 | |
+| embedded 100× (removed) | 5.47 / 1390 | 8.06 / 616 | 6.25 / 2490 | 6.17 / 661 | 7.55 / 402 | 5.73 / 574 | 6.21 / 6.54 | 0.228 |
+
+- 1× reproduces the lung without trees (`fitE_v4`, embedded 1×) to the last digit: the code adds nothing when it should not.
+- **The fraction calibrated on its own fits as well as the conforming trees:** at 30× it matches them (mean 6.19 against 6.14 mm, E within ~10–25 %, the stiffness equivalence of F1), at 100× it is better (6.02 mm; per patient within −0.62 / +0.13 mm of the conforming: karl20 −0.62, karl01 −0.15, karl08 +0.13), with a parenchyma E 5–25 % below the conforming one.
+- **The ASSD keeps falling up to 300×** on average (5.94 mm), but karl04 and patient_10 turn after 100× (7.49 → 7.82, 5.31 → 5.39): as in the conforming sensitivity, the optimum is around 100×, beyond it the gain is small and patient-dependent.
+- The cost grows with the ratio: the E rule scatters more (sd 0.219 at 1× → 0.34 at 100×; the q0 rule r 0.77 at 100×), karl20 goes down to 67–81 Pa with 1–2 failed solves (18 min at 100×). Most fits take 1–5 min (fast mesh), against 1–50 min of the conforming ones.
+
+**F3: fraction 30 / 100 / 300× on the cohort** (2026-12-13, `configs_frac<r>`, `main_calibrate.py --fit E --fit-run fitE_frac<r> --E-bounds 50 16000 --loo-run loo_frac<r> --jobs 2`, `calibration/E_fitE_frac<r>.json`, `f3_fraction.txt` on the server). 48 fits, all exit 0.
+
+| | v4 (no trees) | conforming 100× | fraction 30× | fraction 100× | fraction 300× |
+|---|---|---|---|---|---|
+| rule log₁₀ E = a + b × collapse % | 3.5451, −0.012721 | 3.4304, −0.014628 | 3.4181, −0.013766 | 3.3651, −0.014676 | 3.2578, −0.01478 |
+| left out of the rule (E at a bound) | karl10, karl18, karl23 | karl18, karl23 | karl18 | karl18, karl23 | karl23 |
+| residual sd / slope error rms (log₁₀) | 0.182 / 0.197 | 0.505 / 0.525 | 0.514 / 0.531 | 0.490 / 0.510 | 0.460 / 0.481 |
+| q0 rule (a, b, r) | −0.9687, 0.010975, 0.945 | −0.7257, 0.009317, 0.907 | −0.7577, 0.008843, 0.877 | −0.6874, 0.008545, 0.875 | −0.6523, 0.009416, 0.844 |
+| leave-one-out failures | 0 | karl10, patient_2 | patient_2 (E_pred 141 Pa) | patient_2 (125 Pa) | patient_2 (83 Pa) |
+
+Leave-one-out ASSD [mm] on the same 12 patients as above (no karl10, karl18, karl23, patient_2):
+
+| | karl01 | karl02 | karl04 | karl06 | karl08 | karl17 | karl19 | karl20 | karl24 | patient_1 | patient_10 | patient_3 | median / mean | fit median / mean |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `loo_v4` | 5.39 | 6.00 | 8.60 | 4.86 | 6.44 | 6.63 | 9.10 | 7.99 | 6.02 | 11.23 | 6.21 | 7.51 | 6.54 / 7.17 | 6.25 / 6.95 |
+| `loo_r100` | 5.23 | 5.20 | 7.70 | 4.48 | 6.24 | 6.17 | 8.86 | 9.63 | 5.15 | 8.96 | 5.88 | 6.88 | 6.21 / 6.70 | 5.84 / 6.16 |
+| `loo_r100b` (conforming, rule without karl10) | 5.15 | 5.84 | 7.84 | 4.50 | 6.32 | 6.08 | 7.75 | 8.55 | 5.24 | 9.24 | 5.55 | 6.99 | 6.20 / 6.59 | 5.84 / 6.16 |
+| `loo_frac30` | 5.08 | 5.46 | 7.81 | 4.61 | 6.45 | 6.12 | 9.01 | 7.72 | 5.58 | 9.17 | 5.74 | 7.15 | 6.29 / 6.66 | 6.05 / 6.26 |
+| `loo_frac100` | 5.11 | 5.34 | 7.80 | 4.41 | 6.42 | 6.06 | 8.75 | 8.88 | 5.18 | 8.70 | 5.74 | 6.91 | 6.24 / **6.61** | 5.89 / 6.08 |
+| `loo_frac300` | 5.08 | 5.40 | 8.31 | 4.31 | 6.27 | 5.82 | 8.60 | 9.78 | 4.76 | 8.50 | 5.99 | 6.70 | 6.13 / 6.63 | 5.69 / 5.99 |
+
+- **The fraction predicts as well as the conforming trees at every ratio:** mean leave-one-out 6.66 / 6.61 / 6.63 mm against 6.70 (differences per patient, median +0.14 / −0.09 / −0.16 mm; better than the conforming in 4 / 7 / 7 of 12). All three are better than no trees in 11 of 12 patients (median −0.40 / −0.52 / −0.53 mm); karl20 is the one worse in all, as for the conforming (+1.64 conforming, −0.27 / +0.89 / +1.79 fraction).
+- **Between the ratios the leave-one-out hardly changes** (mean within 0.05 mm): the higher ratio fits better (fit mean 6.26 → 5.99) but the gap fit → prediction grows (+0.40 / +0.53 / +0.63 mm), and at 300× karl04 (8.31) and karl20 (9.78) get worse, as in F2. 100× has the lowest mean and is the ratio of the conforming campaign.
+- **The rule stays about as scattered as the conforming one** (sd 0.46–0.51 against 0.505; v4 0.182): with stiff trees the fitted E of the large collapses spreads (karl19, karl20 at 0.2–0.4 of the rule's slope, karl10 at 24–34×). karl10 is inside the bounds in all three and predicts (13.6–13.8 mm, it failed in `loo_r100`); karl23 predicts badly in all (13.5–14.2 mm).
+- **karl10 is what scatters the conforming rule:** without it (`loo_r100b`, `calibration/E_fitE_r100_nokarl10.json`: 3.4757, −0.018087, q0 rule −0.7287, 0.009544, r 0.918) the sd falls 0.505 → 0.273 (slope error ×3.4 → ×2.0) and the leave-one-out mean 6.70 → 6.59 mm (karl19 −1.11, karl20 −1.08, karl02 +0.64). The fraction rules keep karl10 (inside the bounds in all three): the same exclusion is to be run on them before comparing the rules; their leave-one-out is already at the level of `loo_r100b` (6.61 against 6.59 mm, per patient median +0.04).
+- **patient_2 fails in every model with the trees** (E_pred 159 / 56 / 141 / 125 / 83 Pa: conforming, conforming without karl10, fraction 30 / 100 / 300×), and predicted in v4 at ~250 Pa. Its leave-one-out extrapolates (86 % collapse, the other patients ≤ 65 %), but that is not the whole story: at 100× E_pred 125 Pa is about its own fitted E (gravity slope 3.60 against the fit's 3.56), so the model has an equilibrium there that the fit reached and the forward run does not. `predict.log`: the first four solves from rest fail (q0 0.72 → 0.09, mostly `fail_maxit`, ~7 min each on the GPU) and `forward.FAILS_FROM_REST` stops the search. The fit got there by continuation (from a stiffer start, then lower E with a warm start); the forward run has none: a robustness problem of the forward at a large gravity slope, not of the physics. Its mesh: 266 k tetrahedra, trees 3.6 / 2.4 / 7.6 mL in the mesh.
+- **Decision (user, 2026-12-13):** the fraction at 100× is the model with the trees; karl10 out of its rule; the forward volume search continues in E when the solves from rest fail (`forward.find_q0_by_continuation`, METHODOLOGY.md 5). Pending: `loo_frac100b` (rule without karl10, on the new code).
+- Cost: the fraction runs on the mesh without the trees (no remeshing); the three campaigns of 16 fits + 16 predictions ran one after the other in one session at `--jobs 2`.
+
 
 ## 8. Evidence behind the design choices
 
