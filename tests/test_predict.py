@@ -136,6 +136,31 @@ def test_drive_by_pressure():
     return "p0 330 Pa, E 1300 Pa; at 40 %% the rules expect p0 %.0f Pa" % e["p0_Pa"]
 
 
+
+def test_model_rules():
+    """Each prediction model has its own packaged rule file, which says its model (MODEL_PRESETS): the estimate
+    of a model uses its rule and its E with p0; a rule of another model is refused."""
+    from eurelaps_lung import calibration
+    out = []
+    for model, p in predict.MODEL_PRESETS.items():
+        r = calibration.load_rule(predict.model_rules_path(model))
+        assert r["model"] == model and r["q0"]["n"] == r["n"], (model, r.get("model"))
+        e = predict.estimate(collapse=40.0, model=model)
+        assert abs(e["E_Pa"] - 10 ** (r["a"] + r["b"] * 40.0)) < 1e-6
+        assert predict.estimate(p0=1600.0, model=model)["E_Pa"] == p["pressure_E_Pa"]
+        out.append("%s %.0f Pa" % (model, e["E_Pa"]))
+    fast = calibration.load_rule(predict.model_rules_path("fast"))
+    assert predict.estimate(collapse=40.0, model="accurate") == predict.estimate(collapse=40.0, model="fraction")
+    for model, path in (("fraction", predict.model_rules_path("fast")), ("fast", predict.model_rules_path("conforming"))):
+        try:
+            predict.estimate(collapse=40.0, model=model, params=path)
+            raise AssertionError("rule of another model accepted for %s" % model)
+        except ValueError as e:
+            assert "of the model" in str(e)
+    assert fast["a"] == E_RULE_A
+    return "E at 40 %%: %s; other models' rules refused" % ", ".join(out)
+
+
 def test_emphysema_and_barrier():
     """The Slicer inputs: emphysema yes / no, CT density and emphysema volume, the barrier from them
     (always on: part of the calibrated model)."""

@@ -1,5 +1,6 @@
 {
   "_how": "The prediction rules of eurelaps_lung (the default since 0.3.0; analysis/results.md 7g): cohort fits fitE_on003 (FEM_v3: Netgen setups, hilum on the inflated lung, compression barrier phi from the CT with onset 0.03), leave-one-out loo_on003. Written by main_calibrate.py --make-default (here from calibration/E_v3_on003.json), read by config.py ({\"rule\": \"collapse\"}) and predict.estimate(). Another rule file: main_predict.py --params FILE, or the environment variable EURELAPS_RULES=FILE for a whole process.",
+  "model": "fast",
   "rule": "E",
   "coef": [
     3.5182881202664187,

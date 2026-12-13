@@ -111,12 +111,16 @@ def rules(path=None):
     return calibration.load_rules(path)
 
 
-def estimate(collapse=None, p0=None, E=None, params=None):
+def estimate(collapse=None, p0=None, E=None, params=None, model=None):
     """The rules' expectation before a run: collapse % [, E] -> E, q0, p0; or p0 and E -> q0, collapse %.
-    params: a rule file instead of the one in use. See calibration.estimate. p0 without E: E = PRESSURE_E_PA."""
+    params: a rule file instead of the model's (default: the model's, MODEL_PRESETS). See calibration.estimate.
+    p0 without E: the model's pressure_E_Pa (fast: PRESSURE_E_PA)."""
+    model = model_name(model)
     if p0 is not None and E is None:
-        E = PRESSURE_E_PA
-    return calibration.estimate(rules(params), collapse_percent=collapse, p0=p0, E=E)
+        E = MODEL_PRESETS[model]["pressure_E_Pa"]
+    r = rules(params if params is not None else model_rules_path(model))
+    check_rule_model(r, model)
+    return calibration.estimate(r, collapse_percent=collapse, p0=p0, E=E)
 
 
 def pressure_overrides(p0, E):
@@ -194,47 +198,102 @@ def target_collapse_percent(cfg):
     return 100.0 * (1.0 - ratio)
 
 
-# model "accurate" (the preset): the materials of the given structures when the caller gives none, as ratios to the
-# parenchyma's E (so that they follow the E of the rule or of a fit). PLACEHOLDERS (Domenico Riggio,
-# 2026-12-08/09, then E_ratio 2026-12-12): airways 50x, vessels 10x, tumour 5x; the cohort fits point to ~100x for
-# the trees (NEXT.md), to be set with their rule file
-STRUCTURE_MATERIALS = {"tumour": {"name": "neo_hookean", "E_ratio": 5.0, "nu": 0.45},
-                       "airways": {"name": "neo_hookean", "E_ratio": 50.0, "nu": 0.45},
-                       "arteries": {"name": "neo_hookean", "E_ratio": 10.0, "nu": 0.45},
-                       "veins": {"name": "neo_hookean", "E_ratio": 10.0, "nu": 0.45}}
-ACCURATE_REPRESENTATION = "conforming"           # the preset's fem_setup.structures.representation
+# The prediction models (user, 2026-12-13; NEXT.md, analysis/results.md 7o): each with its own mesh, its own rule
+# file and its own E for a run driven by the pressure; a run uses the rule of its model, never another model's.
+#   fast        the lung alone, the structures passive (tracked); the defaults' 10 mm mesh; data/rules.json
+#   fraction    airways, arteries, veins as a volume fraction at 100x the parenchyma's E (METHODOLOGY.md 3.4.2) on
+#               the 3.5 mm mesh: the model with the trees; data/rules_fraction.json (leave-one-out 6.52 mm against
+#               7.17 without the trees, results 7o F3)
+#   conforming  the same trees as tetrahedra of their own (100x, nu 0.45), the mesh refined around them: the
+#               reference the fraction was validated against (research; slower); data/rules_conforming.json
+# pressure_E_Pa: E of a run driven by p0 without E. fast: PRESSURE_E_PA (results 7i); the models with the trees:
+# their rule's E at the collapse % where the fast rule gives PRESSURE_E_PA (33 %), the same place in their own
+# cohort (to confirm, user).
+TREES = ("airways", "arteries", "veins")
+MODEL_PRESETS = {
+    "fast": dict(rules="rules.json", mesh_size_mm=None, representation=None, tree_material=None,
+                 pressure_E_Pa=PRESSURE_E_PA),
+    "fraction": dict(rules="rules_fraction.json", mesh_size_mm=3.5, representation="fraction",
+                     tree_material={"name": "neo_hookean", "E_ratio": 100.0, "nu": 0.3}, pressure_E_Pa=650.0),
+    "conforming": dict(rules="rules_conforming.json", mesh_size_mm=3.5, representation="conforming",
+                       tree_material={"name": "neo_hookean", "E_ratio": 100.0, "nu": 0.45}, pressure_E_Pa=750.0),
+}
+MODEL_ALIASES = {"accurate": "fraction"}         # the name before 2026-12-13 (then the conforming placeholders)
+
+
+def model_name(model=None):
+    """The preset of `model` (None = fast; "accurate" = fraction, with a warning)."""
+    if model is None:
+        return "fast"
+    if model in MODEL_ALIASES:
+        log.warning("model %r is now called %r", model, MODEL_ALIASES[model])
+        model = MODEL_ALIASES[model]
+    if model not in MODEL_PRESETS:
+        raise ValueError("model: %s" % " | ".join(MODEL_PRESETS))
+    return model
+
+
+def model_rules_path(model):
+    """The packaged rule file of a prediction model (fast: $EURELAPS_RULES when set, as before)."""
+    model = model_name(model)
+    if model == "fast":
+        return calibration.default_rules_path()
+    return Path(str(resources.files("eurelaps_lung").joinpath("data", MODEL_PRESETS[model]["rules"])))
+
+
+def check_rule_model(rule, model):
+    """A rule file of another model is refused; one that does not say its model is accepted, with a warning for
+    the models with the trees (their E is about half of the lung alone's)."""
+    have = rule.get("model")
+    if have is not None and have != model:
+        raise ValueError("the rule file %s is of the model %r, the run is %r: give a rule of this model (default: "
+                         "eurelaps_lung/data/%s)" % (rule.get("source"), have, model, MODEL_PRESETS[model]["rules"]))
+    if have is None and model != "fast":
+        log.warning("the rule file %s does not say its model: make sure it was fitted with the model %r",
+                    rule.get("source"), model)
 
 
 def structure_overrides(structures=None, model=None, materials=None):
-    """Config overrides of the structures {name: surface file} and their materials. model "fast" (default):
-    all passive (the parenchyma's material: tracked only, the validated model); "accurate": each with a
-    material of its own, materials[name] or STRUCTURE_MATERIALS (placeholders), in the mesh as
-    ACCURATE_REPRESENTATION (written as fem_setup.structures.representation: the preset is explicit, the
-    numerics are not touched). materials[name] = "parenchyma" keeps one passive in model accurate."""
-    from .config import MODELS, STRUCTURES
+    """Config overrides of the structures {name: surface file} and of the prediction model (MODEL_PRESETS).
+    fast (default): all passive (tracked only). fraction / conforming: the three trees must be given (the rule
+    was fitted with them), each with the preset's material unless materials[name] says otherwise; the tumour
+    stays passive unless materials gives it one; the representation and the mesh size of the preset."""
+    from .config import STRUCTURES
+    model = model_name(model)
+    preset = MODEL_PRESETS[model]
     structures = {k: v for k, v in (structures or {}).items() if v}
-    if model is not None and model not in MODELS:
-        raise ValueError("model: %s" % " or ".join(MODELS))
     bad = sorted(set(structures) - set(STRUCTURES)) + sorted(set(materials or {}) - set(STRUCTURES))
     if bad:
         raise ValueError("unknown structure(s) %s (%s)" % (", ".join(bad), ", ".join(STRUCTURES)))
-    if model == "accurate" and not structures:
-        raise ValueError("model accurate needs structures: {tumour | airways | arteries | veins: surface file}")
-    out, placeholders = [], []
+    if model == "fast" and materials:
+        raise ValueError("materials of the structures need a model with them (fraction or conforming), not fast")
+    if preset["representation"]:
+        missing = [t for t in TREES if t not in structures]
+        if missing:
+            raise ValueError("model %s was calibrated with airways, arteries and veins: give %s (or use the model "
+                             "fast)" % (model, ", ".join(missing)))
+    out = []
     for name, f in structures.items():
         out.append("inputs.%s=%s" % (name, Path(f).resolve()))
-        if model == "accurate":
-            m = (materials or {}).get(name)
-            if m is None:
-                m = STRUCTURE_MATERIALS[name]
-                placeholders.append(name)
+        m = (materials or {}).get(name, preset["tree_material"] if name in TREES else None)
+        if m is not None:
             out.append("physics.materials.%s=%s" % (name, json.dumps(m)))
-    if model == "accurate":
-        out.append("fem_setup.structures.representation=%s" % ACCURATE_REPRESENTATION)
-    if placeholders:
-        log.warning("model accurate: the materials of %s are PLACEHOLDERS (predict.STRUCTURE_MATERIALS)",
-                    ", ".join(placeholders))
+    if preset["representation"]:
+        out += ["fem_setup.structures.representation=%s" % preset["representation"],
+                "fem_setup.mesh_size_mm=%g" % preset["mesh_size_mm"]]
     return out
+
+
+def mesh_mismatch(cfg):
+    """Why the existing setup's mesh was made at another size than cfg's (None when the same, or not recorded):
+    the fast model (10 mm) and the fraction model (3.5 mm) share output_dir/fem/setup."""
+    f = cfg.setup_dir / "setup_summary.json"
+    if not f.is_file():
+        return None
+    have = json.loads(f.read_text()).get("mesh_size_mm")
+    if have is None or abs(float(have) - float(cfg.fem_setup.mesh_size_mm)) < 1e-9:
+        return None
+    return "mesh %g mm, the model needs %g mm" % (have, cfg.fem_setup.mesh_size_mm)
 
 
 def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name="predict", steps=None,
@@ -249,24 +308,27 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     ct_emphysema (from inputs.ct when not given): the compression barrier, always on (barrier=False is
     refused); see the module docstring. structures = {"tumour" | "airways" | "arteries" | "veins": closed
     surface file} inside the lung (tumour= is the same as structures={"tumour": ...}), carried through the
-    collapse (fem/structures.py). model: "fast" (default): they are passive, the lung's mechanics as
-    validated; "accurate": each with a material of its own, the mesh refined around them:
-    materials = {structure: {"E_Pa" or "E_ratio", "nu"[, "name"]} or "parenchyma"}, default STRUCTURE_MATERIALS
-    (placeholders until the literature values)."""
+    collapse (fem/structures.py). model (MODEL_PRESETS): "fast" (default): they are passive,
+    the lung alone as validated; "fraction": the three trees stiffen the lung (as a volume fraction, 3.5 mm mesh);
+    "conforming": the same as tetrahedra of their own (research). Each model takes its own rule file (params:
+    another one, which must be of the same model) and its own E with p0. materials = {structure: {"E_Pa" or
+    "E_ratio", "nu"[, "name"]} or "parenchyma"} instead of the preset's."""
     if params is not None and from_fit is not None:
         raise ValueError("give params or from_fit, not both")
     if p0 is not None and collapse is not None:
         raise ValueError("give the collapse % or the pressure p0, not both: with p0 the collapse % is the result")
+    model = model_name(model)
+    preset = MODEL_PRESETS[model]
     E_fixed = p0 is not None and E is None
     if E_fixed:
-        E = PRESSURE_E_PA                                       # pressure-driven: E fixed (results 7i)
+        E = preset["pressure_E_Pa"]                             # pressure-driven: E fixed (results 7i)
     base =["run_name=%s" % run_name] + (["collapse.sequence_frames=%d" % frames] if frames is not None else [])
     target = isinstance(collapse, str)
     if target and collapse != "target":
         raise ValueError("collapse: a percentage, 'target' or None")
     coll = [] if target else collapse_overrides(collapse)
     structures = dict(structures or {}, **({"tumour": tumour} if tumour else {}))
-    overrides = (list(overrides) + structure_overrides(structures, model, materials)
+    overrides = (structure_overrides(structures, model, materials) + list(overrides)   # the caller's win
                  + pressure_overrides(p0, E) + E_overrides(E)
                  + ct_overrides(emphysema, ct_density, ct_emphysema, barrier))
     cfg = load_config(config, base + coll + overrides, base_dir=base_dir)
@@ -286,7 +348,7 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     have = (cfg.setup_dir / "problem.npz").is_file()
     if not steps and have:
         from .fem.structures import setup_mismatch
-        why = setup_mismatch(cfg)                               # a mesh made for other structures
+        why = setup_mismatch(cfg) or mesh_mismatch(cfg)         # a mesh made for other structures, or size
         if why:
             log.info("the setup %s was made for other structures (%s): rebuilt", cfg.setup_dir, why)
             steps = ["fem_setup"]
@@ -303,6 +365,16 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
         collapse = target_collapse_percent(cfg)
         log.info("collapse %% of the collapsed lung (inputs.collapsed): %.2f %%", collapse)
         coll = collapse_overrides(collapse)
+
+    if params is None and from_fit is None and model != "fast":
+        params = model_rules_path(model)                        # the model's own rule (fast: the config's)
+        if collapse is None and p0 is None:
+            if cfg.physics.volume_ratio is None or E is not None:
+                params = None                                   # the config's q0 / p0 with E fixed, or E given
+            else:
+                collapse = 100.0 * (1.0 - cfg.physics.volume_ratio)
+    if params is not None:
+        check_rule_model(calibration.load_rule(params), model)
 
     phys = []
     if params is not None and p0 is not None:
@@ -331,24 +403,24 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     fitted = [p.name for p in (ph.E_Pa, ph.nu, ph.q0) if p is not None and p.fit]
     if fitted:
         log.warning("marked {fit: true} in the config, used at their init value: %s", ", ".join(fitted))
-    if cfg.model == "accurate" and params is None and from_fit is None and ph.E_rule is not None:
-        log.warning("model accurate with the built-in E rule (%s): that rule was fitted without the structures, "
-                    "whose stiffness lowers the parenchyma's E; give the rule file of this model (params)",
-                    rules().get("source"))
+    if model != "fast" and params is None and from_fit is None and ph.E_rule is not None:
+        raise ValueError("model %s with the built-in E rule of the model fast: give the collapse %%, E, or the "
+                         "rule file of this model (params)" % model)
     run_steps(cfg, ["collapse"])
     path = cfg.run_dir / "summary.json"
     summary = json.loads(path.read_text())
     if p0 is None and collapse is None and cfg.physics.p0_Pa is not None:
         p0 = cfg.physics.p0_Pa                         # driven by the config's physics.collapse p0_Pa
-    summary["prediction"] = prediction_record(summary, collapse, p0, E, params)
+    summary["prediction"] = prediction_record(summary, collapse, p0, E, params if params is not None else
+                                              model_rules_path(model), model)
     path.write_text(json.dumps(summary, indent=2))
     return summary
 
 
-def prediction_record(summary, collapse, p0, E, params):
+def prediction_record(summary, collapse, p0, E, params, model="fast"):
     """How the run was driven, and the rules' estimate for it (to compare with what it reached)."""
     ph = summary.get("physics", {})
-    rec = {"driven_by": "p0" if p0 is not None else "collapse", "collapse_asked": collapse, "p0_asked": p0,
+    rec = {"model": model, "driven_by": "p0" if p0 is not None else "collapse", "collapse_asked": collapse, "p0_asked": p0,
            "E_given": E, "emphysema": ph.get("emphysema"), "barrier": ph.get("barrier")}
     try:
         r = rules(params)
@@ -388,15 +460,16 @@ def main(argv=None):
     for name in ("tumour", "airways", "arteries", "veins"):
         ap.add_argument("--" + name, metavar="FILE", help="%s surface inside the lung, carried through the collapse "
                         "(inputs.%s; LPS/RAS tag as the lung)" % (name, name))
-    ap.add_argument("--model", choices=("fast", "accurate"), help="fast (default): the structures passive, the "
-                    "validated model; accurate: each with a material of its own (placeholders), the mesh refined "
-                    "around them")
+    ap.add_argument("--model", choices=tuple(MODEL_PRESETS) + tuple(MODEL_ALIASES), help="fast (default): the lung "
+                    "alone, the structures passive, 10 mm; fraction: the trees (--airways --arteries --veins) "
+                    "stiffen the lung, 3.5 mm; conforming: the same as tetrahedra of their own (research). Each with "
+                    "its own rule file")
     ap.add_argument("--set", nargs="+", metavar="KEY=VALUE", default=[], help="override config keys")
     args = ap.parse_args(argv)
     if args.estimate:
         try:
             c = float(args.collapse) if args.collapse is not None else None
-            e = estimate(collapse=c, p0=args.p0, E=args.E, params=args.params)
+            e = estimate(collapse=c, p0=args.p0, E=args.E, params=args.params, model=args.model)
         except ValueError as err:
             sys.exit(str(err))
         print(json.dumps(e, indent=2))

@@ -1,0 +1,69 @@
+{
+  "_how": "The rules of the prediction model 'conforming' (predict.MODEL_PRESETS; analysis/results.md 7o): airways, arteries, veins as tetrahedra of their own at E_ratio 100, nu 0.45, the 3.5 mm mesh refined around them (FEM_v4_vessels), fits fitE_r100, rule without karl10 (and karl18, karl23 at a bound), leave-one-out loo_r100b. = the server's calibration/E_fitE_r100_nokarl10.json (main_calibrate.py), recomputed on 2026-12-13 from the fits' summaries on the NAS with calibration.fit_rule.",
+  "model": "conforming",
+  "rule": "E",
+  "coef": [
+    3.4757481342749643,
+    -0.018087280823648414
+  ],
+  "a": 3.4757481342749643,
+  "b": -0.018087280823648414,
+  "tissue_density": 200.0,
+  "fit_tissue_density": [
+    200.0
+  ],
+  "nu": 0.3,
+  "patients": [
+    "karl01",
+    "karl02",
+    "karl04",
+    "karl06",
+    "karl08",
+    "karl17",
+    "karl19",
+    "karl20",
+    "karl24",
+    "patient_1",
+    "patient_10",
+    "patient_2",
+    "patient_3"
+  ],
+  "n": 13,
+  "residual_sd": 0.27302683242522136,
+  "collapse_range": [
+    23.131871314345563,
+    86.264370601656
+  ],
+  "created": "2026-12-13 20:17",
+  "fit_run": "fitE_r100",
+  "fitted": [
+    "q0",
+    "E"
+  ],
+  "E_bounds": [
+    50.0,
+    16000.0
+  ],
+  "configs": [
+    "configs_r100/karl01.json",
+    "configs_r100/karl02.json",
+    "configs_r100/karl04.json",
+    "configs_r100/karl06.json",
+    "configs_r100/karl08.json",
+    "configs_r100/karl17.json",
+    "configs_r100/karl19.json",
+    "configs_r100/karl20.json",
+    "configs_r100/karl24.json",
+    "configs_r100/patient_1.json",
+    "configs_r100/patient_10.json",
+    "configs_r100/patient_2.json",
+    "configs_r100/patient_3.json"
+  ],
+  "q0": {
+    "a": -0.728733814488089,
+    "b": 0.009544431098089869,
+    "residual_sd": 0.08503942137446885,
+    "r": 0.9177050081577952,
+    "n": 13
+  }
+}

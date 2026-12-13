@@ -6,6 +6,8 @@ runs anywhere; the grid needs VTK, the material groups torch (skipped without th
 """
 
 import importlib.util
+import json
+from pathlib import Path
 import tempfile
 
 import numpy as np
@@ -119,24 +121,33 @@ def test_ratio_materials():
 
 
 def test_predict_overrides():
-    """predict: fast keeps the structures passive; accurate gives the placeholders (or the materials given,
-    "parenchyma" kept passive) to the structures given."""
-    from eurelaps_lung.predict import STRUCTURE_MATERIALS, structure_overrides
+    """predict presets (MODEL_PRESETS): fast keeps the structures passive; fraction / conforming give the three
+    trees the preset's material, the representation and the 3.5 mm mesh, need the three trees, keep the tumour
+    passive unless a material is given; "accurate" is the fraction; each config loads (fraction: the trees'
+    nu and law are the parenchyma's)."""
+    from eurelaps_lung.predict import MODEL_PRESETS, model_name, structure_overrides
+    trees = {"airways": "/x/a.vtk", "arteries": "/x/r.vtk", "veins": "/x/v.vtk"}
     o = structure_overrides({"tumour": "/x/t.vtk", "veins": "/x/v.vtk"})
     assert o == ["inputs.tumour=/x/t.vtk", "inputs.veins=/x/v.vtk"], o
-    o = structure_overrides({"tumour": "/x/t.vtk", "veins": "/x/v.vtk"}, "accurate", {"tumour": "parenchyma"})
-    assert 'physics.materials.tumour="parenchyma"' in o and any(x.startswith("physics.materials.veins=") and
-                                                               '"E_ratio": %s' % STRUCTURE_MATERIALS["veins"]["E_ratio"]
-                                                               in x for x in o), o
-    assert "fem_setup.structures.representation=conforming" in o            # the preset is explicit
-    assert not any("representation" in x for x in structure_overrides({"veins": "/x/v.vtk"}))
-    for args in (({}, "accurate"), ({"bones": "/x"},), ({"veins": "/x"}, "exact")):
+    for model in ("fraction", "conforming"):
+        o = structure_overrides(dict(trees, tumour="/x/t.vtk"), model)
+        m = MODEL_PRESETS[model]["tree_material"]
+        assert sum(x.startswith("physics.materials.") for x in o) == 3, o          # the tumour stays passive
+        assert all(("physics.materials.%s=" % t) + json.dumps(m) in o for t in trees), o
+        assert "fem_setup.structures.representation=%s" % model in o and "fem_setup.mesh_size_mm=3.5" in o, o
+        c = cfg({k: Path(v).name for k, v in trees.items()}, {t: m for t in trees}, representation=model)
+        assert c.model == "accurate" and c.representation == model, c.representation
+    o = structure_overrides(trees, "conforming", {"tumour": {"E_ratio": 5.0, "nu": 0.45}})
+    assert not any(x.startswith("physics.materials.tumour") for x in o)       # no tumour input: no material
+    assert model_name("accurate") == "fraction" and model_name(None) == "fast"
+    for args in (({"veins": "/x/v.vtk"}, "fraction"), ({"bones": "/x"},), ({"veins": "/x"}, "exact"),
+                 (trees, "fast", {"veins": {"E_ratio": 10.0, "nu": 0.3}})):
         try:
             structure_overrides(*args)
             raise AssertionError("accepted %s" % (args,))
         except ValueError:
             pass
-    return "fast passive, accurate placeholders, parenchyma kept passive, bad inputs refused"
+    return "fast passive; fraction / conforming: trees 100x, representation, 3.5 mm, three trees needed; bad inputs refused"
 
 
 def test_structure_grid():
