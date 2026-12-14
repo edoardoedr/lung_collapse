@@ -25,6 +25,7 @@ Done (2026-12-02 → 12-13; METHODOLOGY.md 3.3, 3.4.2, 5.1; analysis/results.md 
 
 ## 3D Slicer extension and package
 
+- [ ] **Geometry retries** (2026-12-14, `surface_mesh.remesh`, not released): after the 2 % fewer clusters (unchanged), more clusters up to the `max_faces` cap, then fewer again; spie_aapm BE002 left (GNN's public lungs) passes at 458; a trial Netgen that crashes now rejects the surface (LUNGx-CT028 left passed geometry and failed fem_setup, now 443 clusters). Tag a release (0.6.3?) and move Lung_GNN's pin to it.
 - [ ] The inflated-lung CT mode (`ct` step without the collapsed lung) has never seen a real preoperative CT: check it when one is available.
 - [ ] **float32 / mps** (`solver.options.dtype`, 2026-12-09/10, results 7j): forward checked (server cuda: karl04, patient_2, karl08, ≤ 5e-5 mm at `newton_tol` 1e-6, now the float32 floor; Mac M2 mps: 1.2e-5 mm). Still to do: a float32 `fitE` + leave-one-out against `fitE_on003` / `loo_on003` (the Mac standard is now mps float32: the colleague's fits run in float32); karl23 from rest with a finer load path (`solver.load_steps=16 solver.min_load_step=0.00390625`); a looser `newton_tol` in float64 (`tol_*_f64.txt`).
 - [ ] Platform standard (2026-12-10): run it once on the server (`linear_solver` null must still pick cuDSS, `solver_stats.linear_fallbacks` 0) and in Slicer on Windows / Linux (cpu + SuperLU symmetric, or Pardiso if installed); Slicer on a Mac (ARM, CPU) done 2026-12-13 with 0.6.0.

@@ -69,7 +69,7 @@ The inflated lung and, if given, the collapsed lung are cleaned and remeshed uni
 | `post_smooth_iters` | 5 | Taubin smoothing after remeshing. | 0–20 |
 | `smooth_pass_band` | 0.1 | Taubin pass band: lower = stronger smoothing. | 0.01–0.5 |
 | `shrink_factor` | 0.9 | Factor applied to `target_nodes` at each retry when `max_faces` is exceeded. | 0.8–0.95 |
-| `max_remesh_attempts` | 6 | Retries before the step fails (too many faces, or not watertight). | 3–10 |
+| `max_remesh_attempts` | 6 | Retries of one phase: faces over `max_faces` (shrink); a mesh not watertight or not meshable by Netgen is retried with 2 % fewer clusters this many times, then with 2, 4 ... % more than `target_nodes` (up to the `max_faces` cap), then with fewer again this many times. | 3–10 |
 | `min_points_per_cluster` | 12 | The input is subdivided until it has at least this many points per output node. | 8–20 |
 | `max_subdivisions` | 4 | Maximum subdivisions for the rule above. | 2–5 |
 | `hole_size` | 1e4 | Largest hole [mm] that is filled. | keep large |

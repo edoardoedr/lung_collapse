@@ -8,7 +8,8 @@ near-uniform triangle mesh with ~target_nodes nodes, via ACVD clustering (pyacvd
   3. relax: light Taubin smoothing, fill holes, watertightness check
   4. the inflated lung: Netgen must fill it keeping its triangles (a trial volume mesh, < 1 s), else
      a thin fold (two faces almost closed on each other, e.g. at the costophrenic sulcus) would stop
-     fem_setup; steps 2-4 are retried with 2 % fewer clusters until both checks pass
+     fem_setup; steps 2-4 are retried with other cluster counts until both checks pass (2 % fewer each
+     time, then more than target_nodes up to the max_faces cap, then fewer again: see remesh)
 
 All operations are rigid-motion invariant, so the work is done directly in the
 output space (LPS <-> RAS is a 180 deg rotation about z).
@@ -90,8 +91,11 @@ NETGEN_CHECK = (10.0, 10)              # maxh [mm], optsteps3d of the trial volu
 
 
 def netgen_problem(mesh):
-    """Why Netgen cannot fill the closed surface keeping its triangles (None: it can). Netgen not usable
-    here (not installed, another error): None, with a warning (fem_setup will tell)."""
+    """Why Netgen cannot fill the closed surface keeping its triangles (None: it can). Netgen not installed
+    here: None, with a warning (fem_setup will tell). A Netgen that fails or crashes is a problem of the
+    surface: on some surfaces it crashes or changes the triangles from one run to the next (2026-12-14,
+    spie_aapm LUNGx-CT028 left: exit -10 / -11 "more elements on face", or 978 boundary faces for 958
+    triangles), so a crash taken as "not checked" let fem_setup fail."""
     import tempfile
     from pathlib import Path
     from .fem.geometry import faces_of, signed_volume
@@ -106,38 +110,74 @@ def netgen_problem(mesh):
             msg = str(e)
             if "changed the surface" in msg or "moved the surface" in msg:
                 return msg
-            log.warning("trial volume mesh not possible here (%s): not checked", msg.splitlines()[0])
+            if "No module named" in msg:
+                log.warning("trial volume mesh not possible here (%s): not checked", msg.splitlines()[0])
+                return None
+            why = "more elements on face" if "more elements on face" in msg else msg.splitlines()[0].rstrip(":")
+            return "Netgen failed (%s)" % why
     return None
+
+
+def _attempt(surf, cfg, n_clusters, check_volume_mesh):
+    """One remesh with n_clusters: (mesh, clusters used, why it is rejected or None)."""
+    mesh, n_used = remesh_surface(surf, cfg, n_clusters)
+    mesh = smooth(mesh, cfg.post_smooth_iters, cfg.smooth_pass_band)
+    mesh = close_holes(mesh, cfg.hole_size)
+    n_bad = bad_edge_count(mesh)
+    why = ("not watertight (%d bad edges)" % n_bad) if n_bad else None
+    if why is None and check_volume_mesh:
+        problem = netgen_problem(mesh)
+        if problem:
+            why = "not meshable by Netgen (it %s: a thin fold)" % problem.split(" (")[0].split(" ", 1)[1]
+    return mesh, n_used, why
 
 
 def remesh(surf, cfg, check_volume_mesh=False):
     """Dense surface -> clean, uniform, watertight mesh (the whole step without the file I/O).
-    check_volume_mesh: also retry until Netgen fills it keeping its triangles (the inflated lung)."""
+    check_volume_mesh: also retry until Netgen fills it keeping its triangles (the inflated lung).
+
+    ACVD can leave a few non-manifold edges, and whether it does depends on the cluster count nearly at random
+    (spie_aapm BE002 left, 2026-12-14: 480, 470, 461, 452, 443, 434 rejected; 450, 460, 500 accepted). The
+    retries: (1) 2 % fewer clusters each time, max_remesh_attempts times: the sequence before 0.6.3, so every
+    surface it meshed gives the same mesh; then, only if all failed, (2) 2, 4, ... % more clusters than
+    target_nodes, up to the max_faces cap, and (3) still fewer, 2 % a time, max_remesh_attempts more."""
     surf = clean_surface(surf, cfg)
     log.info("cleaned: %d pts, %d tris, bad edges %d",
              surf.n_points, surf.n_cells, bad_edge_count(surf))
+    attempts = cfg.max_remesh_attempts
+    fewer = lambda n: n - max(1, round(0.02 * n))
+    tried = []
 
-    # ACVD can leave a few non-manifold edges for some cluster counts: retry with slightly fewer
-    # clusters (the first attempt is the one used so far, so watertight cases are unchanged)
-    n_clusters = cfg.target_nodes
-    for attempt in range(cfg.max_remesh_attempts):
-        mesh, n_used = remesh_surface(surf, cfg, n_clusters)
-        mesh = smooth(mesh, cfg.post_smooth_iters, cfg.smooth_pass_band)
-        mesh = close_holes(mesh, cfg.hole_size)
-        n_bad = bad_edge_count(mesh)
-        why = ("not watertight (%d bad edges)" % n_bad) if n_bad else None
-        if why is None and check_volume_mesh:
-            problem = netgen_problem(mesh)
-            if problem:
-                why = "not meshable by Netgen (it %s: a thin fold)" % problem.split(" (")[0].split(" ", 1)[1]
+    def attempt(n):
+        mesh, n_used, why = _attempt(surf, cfg, n, check_volume_mesh)
+        tried.append(n_used)
+        if why is not None:
+            log.warning("remeshed surface is %s with %d clusters", why, n_used)
+        return mesh, n_used, why
+
+    n = cfg.target_nodes
+    for _ in range(attempts):                                       # (1)
+        mesh, n_used, why = attempt(n)
         if why is None:
             break
-        n_clusters = n_used - max(1, round(0.02 * n_used))
-        log.warning("remeshed surface is %s with %d clusters%s", why, n_used,
-                    ": retrying with %d" % n_clusters if attempt + 1 < cfg.max_remesh_attempts else "")
-    else:
-        raise RuntimeError("remeshed surface is %s after %d attempts: try other surface nodes "
-                           "(geometry.target_nodes)" % (why, cfg.max_remesh_attempts))
+        n = fewer(n_used)
+    if why is not None:                                             # (2)
+        for k in range(1, attempts + 1):
+            want = round(cfg.target_nodes * (1 + 0.02 * k))
+            mesh, n_used, why = attempt(want)
+            if why is None or n_used < want:                        # accepted, or at the max_faces cap
+                break
+    if why is not None:                                             # (3)
+        for _ in range(attempts):
+            mesh, n_used, why = attempt(n)
+            if why is None:
+                break
+            n = fewer(n_used)
+    if why is not None:
+        raise RuntimeError("remeshed surface is %s after %d attempts (clusters %s): try other surface nodes "
+                           "(geometry.target_nodes)" % (why, len(tried), ", ".join(map(str, tried))))
+    if len(tried) > 1:
+        log.info("accepted with %d clusters (attempt %d)", n_used, len(tried))
     ang = min_angles_deg(mesh)
     log.info("final: %d pts, %d tris, volume %.1f mL, min angle min/mean %.1f/%.1f deg",
              mesh.n_points, mesh.n_cells, mesh.volume / 1000.0, ang.min(), ang.mean())
