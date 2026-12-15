@@ -221,7 +221,7 @@ Suggested starting distributions (to be agreed):
 | q0 | from the q0 rule at a target collapse % sampled in 15–90 %, × log-normal jitter (SD ~0.15 in log10) | the final load of the ramp; the frames cover the lower loads |
 | reference position e_ref | supine `(0, 1, 0)` (the public CTs are supine; check the DICOM patient position) | |
 | collapse position e_col | mixture: 50 % supine, 30 % lateral (left / right, the side that puts the operated lung up), 20 % uniform on a cone of 30° around these; tilts around x (Trendelenburg ±20°) | continuous directions, not only four |
-| turn | 80 % `inflated` (the operating room), 20 % `collapsing` | `inflated` is the default and the clinical case |
+| turn | 100 % `inflated`: turned with the lung inflated, then collapsed | the model of `eurelaps_lung` (the positions other than supine come from this); `collapsing` (gravity turned during the collapse) is its model before 2026-12-02, not part of the data (user, 2026-12-14) |
 | ν | fixed 0.30 at first; later uniform 0.25–0.40 | 0.30 is the calibrated value |
 | φ | from the CT of the lung (fixed per lung) | part of the calibrated model |
 | frames | 10 per run, λ = k/10 | each frame a sample |

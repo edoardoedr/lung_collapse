@@ -22,6 +22,9 @@ Python:
     predict.estimate(collapse=40)    # {collapse_percent, E_Pa, p0_Pa, q0, ...}: the rules' expectation
     predict.estimate(p0=330, E=1300)
     predict.rules()                  # the rules in use (eurelaps_lung/data/rules.json or $EURELAPS_RULES)
+    cfg, how = predict.configure(cfg, collapse=40, emphysema=False)  # run() without the collapse step: the config
+    ...                                                              # with the whole physics, for another forward
+    summary = predict.finish(cfg, how)                               # model (eurelaps_gnn's surrogate); then finish
 
 Parameters (later ones win):
   params FILE      rule file of main_calibrate.py: E (and tissue_density, nu) from the collapse %
@@ -295,7 +298,33 @@ def mesh_mismatch(cfg):
 def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name="predict", steps=None,
         overrides=(), base_dir=None, log_name="predict", p0=None, E=None, emphysema=None, ct_density=None,
         ct_emphysema=None, barrier=None, tumour=None, structures=None, model=None, materials=None):
-    """Prediction of one patient; returns the run's summary (dict).
+    """Prediction of one patient; returns the run's summary (dict). The arguments are those of configure (the
+    whole physics of the prediction); then the FEM collapse step and summary.json's "prediction" record."""
+    cfg, how = configure(config, collapse=collapse, params=params, from_fit=from_fit, frames=frames,
+                         run_name=run_name, steps=steps, overrides=overrides, base_dir=base_dir, log_name=log_name,
+                         p0=p0, E=E, emphysema=emphysema, ct_density=ct_density, ct_emphysema=ct_emphysema,
+                         barrier=barrier, tumour=tumour, structures=structures, model=model, materials=materials)
+    run_steps(cfg, ["collapse"])
+    return finish(cfg, how)
+
+
+def finish(cfg, how):
+    """summary.json of the run gets "prediction" (prediction_record); returns the summary."""
+    path = cfg.run_dir / "summary.json"
+    summary = json.loads(path.read_text())
+    summary["prediction"] = prediction_record(summary, how["collapse"], how["p0"], how["E"], how["params"],
+                                              how["model"])
+    path.write_text(json.dumps(summary, indent=2))
+    return summary
+
+
+def configure(config, collapse=None, params=None, from_fit=None, frames=None, run_name="predict", steps=None,
+              overrides=(), base_dir=None, log_name="predict", p0=None, E=None, emphysema=None, ct_density=None,
+              ct_emphysema=None, barrier=None, tumour=None, structures=None, model=None, materials=None):
+    """Everything of a prediction before the collapse step: the config with the whole physics (E from the rule
+    or given, the collapse as volume_ratio / p0_Pa / q0, the CT values), the logging (runner.start), the model
+    geometry built when missing. Returns (cfg, how): how = {collapse, p0, E, params, model}, what finish()
+    records. Another forward model (the GNN surrogate, eurelaps_gnn) runs on the same cfg instead of the FEM.
 
     config: path of a JSON config, or a dict (e.g. default_config() filled in; relative data_dir /
     output_dir are then taken from base_dir, default the current folder). collapse (a % or "target") or
@@ -404,15 +433,10 @@ def run(config, collapse=None, params=None, from_fit=None, frames=None, run_name
     if model != "fast" and params is None and from_fit is None and ph.E_rule is not None:
         raise ValueError("model %s with the built-in E rule of the model fast: give the collapse %%, E, or the "
                          "rule file of this model (params)" % model)
-    run_steps(cfg, ["collapse"])
-    path = cfg.run_dir / "summary.json"
-    summary = json.loads(path.read_text())
     if p0 is None and collapse is None and cfg.physics.p0_Pa is not None:
         p0 = cfg.physics.p0_Pa                         # driven by the config's physics.collapse p0_Pa
-    summary["prediction"] = prediction_record(summary, collapse, p0, E, params if params is not None else
-                                              model_rules_path(model), model)
-    path.write_text(json.dumps(summary, indent=2))
-    return summary
+    return cfg, dict(collapse=collapse, p0=p0, E=E, model=model,
+                     params=params if params is not None else model_rules_path(model))
 
 
 def prediction_record(summary, collapse, p0, E, params, model="fast"):
