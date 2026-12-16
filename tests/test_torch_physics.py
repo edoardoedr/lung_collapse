@@ -254,5 +254,30 @@ def test_from_config():
     return "barrier %s, wall %g / %g" % (tuple(round(v, 3) for v in res.barrier), res.wall_k, res.wall_e)
 
 
+def test_tet_scale_given():
+    """tet_scale (the factors computed once, given by a caller whose mesh is not where the trees are: eurelaps_gnn's
+    mirror) = structure_fraction computed from the trees' surfaces; a wrong length is refused."""
+    if _skip() or not (stubs.ROOT / "Input_Data/karl04/lung_airways.vtk").is_file():
+        return "skipped"
+    from eurelaps_lung.fem.structure_grid import fraction_scale
+    from eurelaps_lung.fem.torch_physics import CollapseResidual
+    _, res, U, args = _pair(RUNS[1])
+    trees = {t: dict(file=str(stubs.ROOT / "Input_Data/karl04" / ("lung_%s.vtk" % t)), E_ratio=100.0)
+             for t in ("airways", "arteries", "veins")}
+    o = dict(res.options, structure_fraction=dict(voxel_mm=0.75, structures=trees))
+    a = CollapseResidual(_problem(), o, sign=res.sign)
+    scale = fraction_scale(_problem(), o["structure_fraction"])[0]
+    b = CollapseResidual(_problem(), res.options, sign=res.sign, tet_scale=scale)
+    Ra, Rb, R1 = (r.residual(torch.as_tensor(U), *args) for r in (a, b, res))
+    assert torch.equal(Ra, Rb)
+    assert float((Ra - R1).abs().max()) > 1e-3 * float(R1.abs().max())      # the trees change the residual
+    try:
+        CollapseResidual(_problem(), res.options, tet_scale=scale[:-1])
+        raise AssertionError("tet_scale of the wrong length accepted")
+    except ValueError:
+        pass
+    return "given = computed; %d of %d tets stiffened (max x%.0f)" % (int((scale > 1).sum()), len(scale), scale.max())
+
+
 if __name__ == "__main__":
     stubs.run_tests(globals())

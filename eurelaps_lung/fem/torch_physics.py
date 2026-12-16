@@ -111,9 +111,13 @@ class CollapseResidual:
     them from a PipelineConfig like fit.make_solver): material, material_params, wall_stiffness,
     wall_eps, wall_update, barrier {phi, stiffness, onset} or None, pressure_sign, structure_fraction
     (the structures as a volume fraction, torch_solver). sign: the
-    sign_check result of the run (+1 for the torch core; state.npz "pressure_sign")."""
+    sign_check result of the run (+1 for the torch core; state.npz "pressure_sign"). tet_scale: the stiffness
+    factor per tet (n_tets,) already computed (structure_grid.fraction_scale), used instead of structure_fraction:
+    a caller whose mesh is not where the structures' surfaces are (eurelaps_gnn's left-right mirror) gives the
+    original mesh's factors (per tet, unchanged by a reflection)."""
 
-    def __init__(self, problem, options=None, sign=1.0, device="cpu", dtype="float64", barrier_floor=None):
+    def __init__(self, problem, options=None, sign=1.0, device="cpu", dtype="float64", barrier_floor=None,
+                 tet_scale=None):
         o = dict(material="neo_hookean", material_params={}, wall_stiffness=20.0, wall_eps=0.5,
                  wall_update="potential", barrier=None, pressure_sign=1.0, structure_fraction=None)
         o.update({k: v for k, v in (options or {}).items() if k in o})
@@ -121,7 +125,11 @@ class CollapseResidual:
         self.dtype = DTYPES[dtype] if isinstance(dtype, str) else dtype
         X, T, _, faces, area0 = mesh_arrays(problem, "torch_physics")
         scale = None                       # representation "fraction": the structures' stiffness per tet
-        if o["structure_fraction"]:
+        if tet_scale is not None:
+            scale = np.asarray(tet_scale, float)
+            if scale.shape != (len(T),):
+                raise ValueError("tet_scale: %s values for %d tets" % (scale.shape, len(T)))
+        elif o["structure_fraction"]:
             from .structure_grid import fraction_scale
             scale = fraction_scale(problem, o["structure_fraction"])[0]
         self.fem = fe = TorchFEM(X, T, faces, o["material"], o["material_params"], device, self.dtype,
@@ -165,9 +173,10 @@ class CollapseResidual:
             self.wall_k, self.wall_e = float(o["wall_stiffness"]), float(o["wall_eps"])
 
     @classmethod
-    def from_config(cls, cfg, problem, sign=1.0, device="cpu", dtype="float64", barrier_floor=None):
-        """The physics of a PipelineConfig (its solver options: wall, material, barrier)."""
-        return cls(problem, cfg.solver_options(), sign, device, dtype, barrier_floor)
+    def from_config(cls, cfg, problem, sign=1.0, device="cpu", dtype="float64", barrier_floor=None,
+                    tet_scale=None):
+        """The physics of a PipelineConfig (its solver options: wall, material, barrier, structure_fraction)."""
+        return cls(problem, cfg.solver_options(), sign, device, dtype, barrier_floor, tet_scale)
 
     # ---- inputs ----
     def tensor(self, a):
